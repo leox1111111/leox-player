@@ -20,6 +20,17 @@ import threading
 import time
 from pathlib import Path
 
+# Komputer (Ubuntu/Linux, Windows, Mac) - nie Android i nie Pydroid
+IS_DESKTOP = "ANDROID_ARGUMENT" not in os.environ and "ANDROID_ROOT" not in os.environ
+if IS_DESKTOP:
+    os.makedirs(os.path.join(os.path.expanduser("~"), ".config"), exist_ok=True)   # Kivy trzyma tu dane
+    from kivy.config import Config
+    Config.set("graphics", "width", "480")
+    Config.set("graphics", "height", "900")
+    Config.set("graphics", "minimum_width", "380")
+    Config.set("graphics", "minimum_height", "600")
+    Config.set("input", "mouse", "mouse,multitouch_on_demand")   # bez czerwonych kropek po prawym kliku
+
 from kivy.animation import Animation
 from kivy.app import App
 from kivy.clock import Clock
@@ -83,10 +94,15 @@ ACCENT_DIM = (0.42, 0.26, 0.15, 1)
 TEXT = (1.0, 1.0, 1.0, 1)          # biały tekst
 MUTED = (0.80, 0.74, 0.68, 1)
 FONT_URL = "https://github.com/google/fonts/raw/main/ofl/varelaround/VarelaRound-Regular.ttf"
+NEON_FONT_URL = "https://github.com/google/fonts/raw/main/ofl/rajdhani/Rajdhani-SemiBold.ttf"
 UA = {"User-Agent": "LeoxPlayer/1.0"}
 
 THEME_KEYS = ("BG", "BG_POP", "CARD", "CARD_HI", "ACCENT", "ACCENT_DIM", "TEXT", "MUTED")
 THEMES = {
+    "Neon City": dict(BG=(0.035, 0.03, 0.07, 1), BG_POP=(0.06, 0.045, 0.11, 1),
+                      CARD=(0.1, 0.065, 0.16, 1), CARD_HI=(0.16, 0.09, 0.23, 1),
+                      ACCENT=(0.99, 0.93, 0.05, 1), ACCENT_DIM=(0.6, 0.06, 0.42, 1),
+                      TEXT=(0.93, 0.98, 1.0, 1), MUTED=(0.38, 0.92, 0.98, 1)),
     "Ciepły": dict(BG=(0.1, 0.08, 0.07, 1), BG_POP=(0.14, 0.11, 0.09, 1), CARD=(0.2, 0.15, 0.12, 1), CARD_HI=(0.27, 0.2, 0.15, 1), ACCENT=(0.86, 0.56, 0.32, 1), ACCENT_DIM=(0.42, 0.26, 0.15, 1), MUTED=(0.8, 0.74, 0.68, 1)),
     "Leśny": dict(BG=(0.06, 0.09, 0.07, 1), BG_POP=(0.09, 0.13, 0.1, 1), CARD=(0.12, 0.18, 0.14, 1), CARD_HI=(0.17, 0.25, 0.19, 1), ACCENT=(0.55, 0.8, 0.45, 1), ACCENT_DIM=(0.22, 0.38, 0.24, 1), MUTED=(0.72, 0.8, 0.72, 1)),
     "Nocny granat": dict(BG=(0.05, 0.07, 0.12, 1), BG_POP=(0.08, 0.1, 0.17, 1), CARD=(0.11, 0.14, 0.24, 1), CARD_HI=(0.16, 0.2, 0.32, 1), ACCENT=(0.45, 0.65, 1.0, 1), ACCENT_DIM=(0.18, 0.26, 0.48, 1), MUTED=(0.7, 0.75, 0.86, 1)),
@@ -1093,14 +1109,16 @@ def fmt(t):
     return f"{t // 60}:{t % 60:02d}"
 
 
-def setup_font(folder):
-    """Pobiera zaokrągloną czcionkę Varela Round (raz) i ustawia ją jako domyślną."""
-    path = Path(folder) / "VarelaRound-Regular.ttf"
+def setup_font(folder, neon=False):
+    """Pobiera czcionkę (raz) i ustawia ją jako domyślną: Varela Round albo
+    techniczną Rajdhani do motywu Neon City."""
+    url = NEON_FONT_URL if neon else FONT_URL
+    path = Path(folder) / url.rsplit("/", 1)[1]
     try:
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".part")
-            with urllib.request.urlopen(FONT_URL, timeout=10) as r:
+            with urllib.request.urlopen(url, timeout=10) as r:
                 tmp.write_bytes(r.read())
             tmp.rename(path)
         # nadpisanie domyślnej "Roboto" zmienia czcionkę w całej aplikacji
@@ -1781,6 +1799,179 @@ class Player:
         return bool(self.snd) and self.snd.state == "stop"
 
 
+class MpvPlayer:
+    """Odtwarzacz na komputer (Ubuntu): mpv sterowany przez gniazdo IPC.
+    Ten sam interfejs co Player - gra pliki, radio i strumienie z YouTube."""
+
+    def __init__(self):
+        import shutil
+        import subprocess
+        import tempfile
+        self.paused = False
+        self.speed = 1.0
+        self.vol, self.gain, self.fade_in = 1.0, 1.0, 1.0
+        self.eq_preset, self.bass, self.eq_bands = -1, 0, []
+        self.on_done, self._old = None, None
+        self.mp = self.snd = None
+        self.loaded = False
+        self._rid = 0
+        self._lock = threading.Lock()
+        self.sock_path = os.path.join(tempfile.gettempdir(), f"leox-mpv-{os.getpid()}.sock")
+        exe = shutil.which("mpv")
+        if not exe:
+            raise RuntimeError("brak programu mpv (sudo apt install mpv)")
+        self.proc = subprocess.Popen(
+            [exe, "--idle=yes", "--no-video", "--no-terminal", "--ytdl=no", "--keep-open=no",
+             "--audio-display=no", f"--input-ipc-server={self.sock_path}"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.sock = None
+        for _ in range(100):                    # mpv tworzy gniazdo w ułamku sekundy
+            try:
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.connect(self.sock_path)
+                break
+            except OSError:
+                self.sock.close()
+                self.sock = None
+                time.sleep(0.05)
+        if self.sock is None:
+            raise RuntimeError("mpv nie wystartował")
+        self.sock.settimeout(5)
+        self._buf = b""
+        import atexit
+        atexit.register(self.quit)
+
+    def _cmd(self, *args):
+        with self._lock:
+            self._rid += 1
+            rid = self._rid
+            try:
+                self.sock.sendall(json.dumps({"command": list(args), "request_id": rid}).encode() + b"\n")
+                while True:
+                    while b"\n" not in self._buf:
+                        chunk = self.sock.recv(65536)
+                        if not chunk:
+                            return None
+                        self._buf += chunk
+                    line, self._buf = self._buf.split(b"\n", 1)
+                    try:
+                        msg = json.loads(line)
+                    except ValueError:
+                        continue
+                    if msg.get("request_id") == rid:
+                        return msg.get("data") if msg.get("error") == "success" else None
+            except OSError:
+                return None
+
+    def _get(self, prop, default=None):
+        v = self._cmd("get_property", prop)
+        return default if v is None else v
+
+    def quit(self):
+        try:
+            self._cmd("quit")
+        except Exception:
+            pass
+        try:
+            self.proc.terminate()
+        except Exception:
+            pass
+
+    # --- jak Player
+    def prepare(self, source, headers=None):
+        return {"src": source, "headers": dict(headers or {})}
+
+    def attach(self, item):
+        headers = dict(item.get("headers") or {})
+        ua = headers.pop("User-Agent", None) or headers.pop("user-agent", None) or ""
+        self._cmd("set_property", "user-agent", ua)
+        self._cmd("set_property", "http-header-fields", [])
+        for k, v in headers.items():
+            self._cmd("change-list", "http-header-fields", "append", f"{k}: {v}")
+        self._cmd("loadfile", item["src"], "replace")
+        self._cmd("set_property", "pause", False)
+        self.paused, self.loaded = False, True
+        self.fade_in = 1.0
+        self.set_volume(self.vol)
+        self.apply_speed()
+        t0 = time.time()                        # czekamy, aż mpv faktycznie otworzy plik
+        while time.time() - t0 < 4 and self._get("idle-active", False):
+            time.sleep(0.05)
+
+    def load(self, path, fade=0):
+        self.attach(self.prepare(path))
+
+    def start_meter(self):
+        pass
+
+    def stop_meter(self):
+        pass
+
+    def level(self):
+        return None
+
+    def apply_fx(self):
+        pass
+
+    def eq_info(self):
+        return None
+
+    def eq_presets(self):
+        return []
+
+    def fade_step(self):
+        pass
+
+    def kill_old(self):
+        pass
+
+    def stop(self):
+        self.loaded = False
+        self._cmd("stop")
+
+    def toggle(self):
+        self.paused = not self.paused
+        self._cmd("set_property", "pause", self.paused)
+
+    def set_speed(self, sp):
+        self.speed = sp
+        self.apply_speed()
+
+    def apply_speed(self):
+        self._cmd("set_property", "speed", float(self.speed))
+
+    def position(self):
+        return float(self._get("time-pos", 0) or 0)
+
+    def duration(self):
+        return float(self._get("duration", 0) or 0)
+
+    def seek(self, s):
+        self._cmd("seek", float(s), "absolute")
+
+    def set_volume(self, v):
+        self.vol = v = max(0.0, min(1.0, v))
+        self._cmd("set_property", "volume", v * self.gain * self.fade_in * 100)
+
+    def finished(self):
+        if self.paused or not self.loaded:
+            return False
+        if self._get("idle-active", False):
+            self.loaded = False
+            return True
+        return False
+
+
+def make_player():
+    """Na komputerze mpv, na telefonie (Pydroid) Player z MediaPlayerem Androida."""
+    if IS_DESKTOP:
+        try:
+            return MpvPlayer()
+        except Exception as e:
+            print("Leox Player: mpv niedostępny -", e)
+    return Player()
+
+
 SERVICE_CLASS = "pl.leox.leoxplayer.ServiceLeoxplayer"
 
 
@@ -2078,12 +2269,13 @@ def palette():
     return cols
 
 
-FX_MODES = ("Świetliki", "Gwiazdy", "Śnieg", "Bąbelki", "Zorza", "Wyłączone")
+FX_MODES = ("Świetliki", "Gwiazdy", "Śnieg", "Bąbelki", "Zorza", "Neon", "Wyłączone")
 
 
 class FxBack(Widget):
     """Tło: świetliki, gwiazdy ze spadającymi gwiazdami, śnieg, bąbelki albo zorza."""
-    COUNTS = {"Świetliki": 34, "Gwiazdy": 80, "Śnieg": 60, "Bąbelki": 24, "Zorza": 7}
+    COUNTS = {"Świetliki": 34, "Gwiazdy": 80, "Śnieg": 60, "Bąbelki": 24, "Zorza": 7, "Neon": 30}
+    NEON = ((0.99, 0.93, 0.05), (0.2, 0.95, 1.0), (1.0, 0.16, 0.6))   # żółty, cyjan, magenta
 
     def __init__(self, mode="Świetliki", **kw):
         super().__init__(**kw)
@@ -2096,6 +2288,9 @@ class FxBack(Widget):
         self.canvas.clear()
         self.parts, self.stars = [], []
         if self.mode not in self.COUNTS or self.width < 10:
+            return
+        if self.mode == "Neon":
+            self.build_neon()
             return
         cols = palette()
         for _ in range(self.COUNTS[self.mode]):
@@ -2139,8 +2334,69 @@ class FxBack(Widget):
             ang, v = random.uniform(0, 6.28), dp(random.uniform(4, 10))
             p["vx"], p["vy"] = math.cos(ang) * v, math.sin(ang) * v
 
+    # --- Neon: cyfrowy deszcz, pasy zakłóceń (glitch) i linie skanowania
+    def build_neon(self):
+        W, H = self.width, self.height
+        self.glitch = []
+        with self.canvas:
+            for _ in range(self.COUNTS["Neon"]):
+                p = {"phase": random.uniform(0, 6.28)}
+                c = random.choice(self.NEON)
+                p["gc"] = Color(*c, 0)
+                p["g"] = Rectangle()
+                p["c"] = Color(*c, 0)
+                p["e"] = Rectangle()
+                self.neon_drop(p, initial=True)
+                self.parts.append(p)
+            for _ in range(3):
+                c = random.choice(self.NEON)
+                g = {"c": Color(*c, 0), "r": Rectangle(), "t": random.uniform(0.5, 4)}
+                self.glitch.append(g)
+            Color(0, 0, 0, 0.16)
+            y = 0.0
+            while y < H:
+                Rectangle(pos=(0, y), size=(W, dp(1)))
+                y += dp(4)
+
+    def neon_drop(self, p, initial=False):
+        W, H = self.width, self.height
+        p["x"] = round(random.uniform(0, W) / dp(14)) * dp(14)
+        p["y"] = random.uniform(0, H) if initial else H + random.uniform(0, H * 0.3)
+        p["len"] = dp(random.uniform(40, 160))
+        p["w"] = dp(random.choice((1.5, 2, 2.5)))
+        p["vy"] = -dp(random.uniform(60, 220))
+
+    def update_neon(self, dt, energy):
+        speed, bright = 1 + energy * 2.2, 0.55 + energy * 0.8
+        for p in self.parts:
+            p["phase"] += dt * 6
+            p["y"] += p["vy"] * dt * speed
+            if p["y"] + p["len"] < 0:
+                self.neon_drop(p)
+            flick = 0.75 + 0.25 * math.sin(p["phase"])
+            p["c"].a = min(0.9, 0.45 * flick * bright)
+            p["gc"].a = min(0.25, 0.1 * flick * bright)
+            p["e"].pos, p["e"].size = (p["x"], p["y"]), (p["w"], p["len"])
+            gw = p["w"] * 5
+            p["g"].pos, p["g"].size = (p["x"] - gw / 2 + p["w"] / 2, p["y"]), (gw, p["len"])
+        for g in self.glitch:
+            g["t"] -= dt * (1 + energy * 3)
+            if g["t"] <= 0:                     # krótki błysk zakłócenia
+                g["t"] = random.uniform(0.6, 4.5)
+                h = dp(random.uniform(2, 14))
+                y = random.uniform(0, self.height)
+                x = random.uniform(-self.width * 0.2, self.width * 0.5)
+                g["r"].pos, g["r"].size = (x, y), (random.uniform(0.3, 0.9) * self.width, h)
+                g["c"].rgb = random.choice(self.NEON)
+                g["c"].a = 0.35 + 0.3 * energy
+            else:
+                g["c"].a = max(0.0, g["c"].a - dt * 5)
+
     def update(self, dt, energy):
         if not self.parts:
+            return
+        if self.mode == "Neon":
+            self.update_neon(dt, energy)
             return
         m, W, H = self.mode, self.width, self.height
         speed, bright = 1 + energy * 1.6, 0.6 + energy * 0.7
@@ -2928,18 +3184,22 @@ class MuzykaApp(App):
         Clock.schedule_once(lambda dt: self.check_update(), 8)
         request_perms()
         Path(self.user_data_dir).mkdir(parents=True, exist_ok=True)
-        setup_font(Path(self.user_data_dir) / "fonts")
         self.dl_dir = self.pick_download_dir()
         self.export_dir = self.dl_dir.parent
         dirs = [MUSIC_DIR]
         if MUSIC_DIR not in self.dl_dir.parents:
             dirs.append(self.dl_dir)
         self.lib = Library(Path(self.user_data_dir) / "library.db", dirs)
+        if IS_DESKTOP and not self.lib.get_setting("motyw", ""):    # pierwszy start na komputerze
+            self.lib.set_setting("motyw", "Neon City")
+            self.lib.set_setting("efekt", "Neon")
+        setup_font(Path(self.user_data_dir) / "fonts",
+                   neon=self.lib.get_setting("motyw", "") == "Neon City")
         load_photo_theme(self.lib)
         apply_theme(self.lib.get_setting("motyw", "Ciepły"))
         Window.clearcolor = BG
         self.apk = self.apk_build = service_available()
-        self.player = RemotePlayer(self.on_remote) if self.apk else Player()
+        self.player = RemotePlayer(self.on_remote) if self.apk else make_player()
         self.player.eq_preset = int(self.lib.get_setting("eq", "-1"))
         self.player.bass = int(self.lib.get_setting("bas", "0"))
         try:
@@ -9461,6 +9721,31 @@ class OnlinePlus:
             from android import activity
             from jnius import autoclass, cast
         except ImportError:
+            import shutil
+            if IS_DESKTOP and shutil.which("zenity"):          # okno wyboru pliku na Ubuntu
+                import subprocess
+                filt = {"image/*": "Obrazy | *.jpg *.jpeg *.png *.webp *.JPG *.PNG",
+                        "audio/*": "Muzyka | *.mp3 *.m4a *.flac *.ogg *.opus *.wav *.aac *.webm"}.get(mime)
+
+                def work():
+                    args = ["zenity", "--file-selection", "--title=Wybierz plik"]
+                    if filt:
+                        args.append(f"--file-filter={filt}")
+                    r = subprocess.run(args, capture_output=True, text=True)
+                    return r.stdout.strip()
+
+                def done(res):
+                    if isinstance(res, Exception) or not res:
+                        cb(None, "Anulowano")
+                        return
+                    import shutil as sh
+                    dest = Path(self.user_data_dir) / "wybrane"
+                    dest.mkdir(parents=True, exist_ok=True)
+                    out = dest / (uuid.uuid4().hex + Path(res).suffix.lower())
+                    sh.copyfile(res, out)
+                    cb(str(out), Path(res).name)
+                self.run_bg(work, done)
+                return
             self.ask("Ścieżka do pliku", lambda t: cb(t, Path(t).name) if Path(t).exists()
                      else cb(None, "Nie ma takiego pliku"))
             return
