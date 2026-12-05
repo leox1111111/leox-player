@@ -20,6 +20,32 @@ import threading
 import time
 from pathlib import Path
 
+
+
+def _cli_args():
+    """Uruchamianie z NFC Start / terminala: leox-player --playlist "Nazwa" [--shuffle].
+    Argumenty są usuwane z sys.argv, zanim zobaczy je Kivy (inaczej przerwałby start)."""
+    import sys
+    out = {"playlist": None, "shuffle": False}
+    rest, args, i = sys.argv[:1], sys.argv[1:], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--playlist" and i + 1 < len(args):
+            out["playlist"] = args[i + 1]
+            i += 1
+        elif a.startswith("--playlist="):
+            out["playlist"] = a.split("=", 1)[1]
+        elif a == "--shuffle":
+            out["shuffle"] = True
+        else:
+            rest.append(a)
+        i += 1
+    sys.argv[:] = rest
+    return out
+
+
+CLI = _cli_args()
+
 # Komputer (Ubuntu/Linux, Windows, Mac) - nie Android i nie Pydroid
 IS_DESKTOP = "ANDROID_ARGUMENT" not in os.environ and "ANDROID_ROOT" not in os.environ
 if IS_DESKTOP:
@@ -3251,7 +3277,28 @@ class MuzykaApp(App):
         Clock.schedule_once(self.ask_all_files, 2)
         if self.lib.get_setting("auto_nowosci", "0") == "1":
             Clock.schedule_once(lambda dt: self.auto_news(), 8)
+        if CLI["playlist"]:
+            Clock.schedule_once(self.autoplay_cli, 2.5)
         return root
+
+    CLI_SKIP = ("Kolejka", "Wykonawcy", "Albumy")
+
+    def autoplay_cli(self, *_):
+        """Start z argumentem --playlist: wybiera widok i gra (np. z chipa NFC Start)."""
+        name = (CLI["playlist"] or "").strip()
+        known = [n for n in self.SPECIAL if n not in self.CLI_SKIP] + [n for _, n in self.lib.playlists()]
+        match = next((n for n in known if n.casefold() == name.casefold()), None)
+        if match is None:
+            self.set_status(f"Nie ma playlisty: {name}")
+            return
+        self.set_view(match)
+        if CLI["shuffle"]:
+            self.set_shuffle(True)
+        idx = [i for i, x in enumerate(self.items) if not str(x[0]).startswith("__")]
+        if not idx:
+            self.set_status(f"Playlista {match} jest pusta")
+            return
+        self.play_index(random.choice(idx) if CLI["shuffle"] else idx[0])
 
     def pick_download_dir(self):
         for d in (MUSIC_DIR / "Pobrane", Path(self.user_data_dir) / "Pobrane"):
