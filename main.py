@@ -51,9 +51,31 @@ IS_DESKTOP = "ANDROID_ARGUMENT" not in os.environ and "ANDROID_ROOT" not in os.e
 if IS_DESKTOP:
     os.makedirs(os.path.join(os.path.expanduser("~"), ".config"), exist_ok=True)   # Kivy trzyma tu dane
     from kivy.config import Config
-    Config.set("graphics", "width", "480")
-    Config.set("graphics", "height", "900")
-    Config.set("graphics", "minimum_width", "380")
+
+    def _screen_size():
+        """Rozmiar ekranu (xrandr / xdpyinfo); None, gdy nie da się ustalić."""
+        import subprocess
+        for cmd, pat in ((["xrandr", "--current"], r"current (\d+) x (\d+)"),
+                         (["xdpyinfo"], r"dimensions:\s+(\d+)x(\d+)")):
+            try:
+                out = subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout
+                m = re.search(pat, out)
+                if m:
+                    return int(m.group(1)), int(m.group(2))
+            except Exception:
+                pass
+        return None
+    _ss = _screen_size()
+    _wh = min(940, _ss[1] - 110) if _ss else 860         # pionowe okno, mieści się nad panelem
+    _wh = max(_wh, 560)
+    _ww = max(420, int(_wh * 0.6))
+    Config.set("graphics", "width", str(_ww))
+    Config.set("graphics", "height", str(_wh))
+    if _ss:
+        Config.set("graphics", "position", "custom")
+        Config.set("graphics", "left", str(max(0, (_ss[0] - _ww) // 2)))
+        Config.set("graphics", "top", str(max(30, (_ss[1] - _wh) // 2)))
+    Config.set("graphics", "minimum_width", "400")
     Config.set("graphics", "minimum_height", "600")
     Config.set("input", "mouse", "mouse,multitouch_on_demand")   # bez czerwonych kropek po prawym kliku
 
@@ -64,7 +86,7 @@ from kivy.core.audio import SoundLoader
 from kivy.core.image import Image as CoreImage
 from kivy.core.text import LabelBase
 from kivy.core.window import Window
-from kivy.graphics import (Color, Ellipse, InstructionGroup, Line, PopMatrix, PushMatrix,
+from kivy.graphics import (Color, Ellipse, InstructionGroup, Line, Mesh, PopMatrix, PushMatrix,
                            Rectangle, Rotate, RoundedRectangle)
 from kivy.graphics.texture import Texture
 from kivy.lang import Builder
@@ -127,7 +149,7 @@ THEME_KEYS = ("BG", "BG_POP", "CARD", "CARD_HI", "ACCENT", "ACCENT_DIM", "TEXT",
 THEMES = {
     "Neon City": dict(BG=(0.035, 0.03, 0.07, 1), BG_POP=(0.06, 0.045, 0.11, 1),
                       CARD=(0.1, 0.065, 0.16, 1), CARD_HI=(0.16, 0.09, 0.23, 1),
-                      ACCENT=(0.99, 0.93, 0.05, 1), ACCENT_DIM=(0.6, 0.06, 0.42, 1),
+                      ACCENT=(0.99, 0.93, 0.05, 1), ACCENT_DIM=(0.48, 0.04, 0.3, 1),
                       TEXT=(0.93, 0.98, 1.0, 1), MUTED=(0.38, 0.92, 0.98, 1)),
     "Ciepły": dict(BG=(0.1, 0.08, 0.07, 1), BG_POP=(0.14, 0.11, 0.09, 1), CARD=(0.2, 0.15, 0.12, 1), CARD_HI=(0.27, 0.2, 0.15, 1), ACCENT=(0.86, 0.56, 0.32, 1), ACCENT_DIM=(0.42, 0.26, 0.15, 1), MUTED=(0.8, 0.74, 0.68, 1)),
     "Leśny": dict(BG=(0.06, 0.09, 0.07, 1), BG_POP=(0.09, 0.13, 0.1, 1), CARD=(0.12, 0.18, 0.14, 1), CARD_HI=(0.17, 0.25, 0.19, 1), ACCENT=(0.55, 0.8, 0.45, 1), ACCENT_DIM=(0.22, 0.38, 0.24, 1), MUTED=(0.72, 0.8, 0.72, 1)),
@@ -212,8 +234,35 @@ def resolve_theme(name):
     return "Morski" if 7 <= h < 18 else ("Ciepły" if 18 <= h < 22 else "Północ (OLED)")
 
 
+NEON = {"on": False}             # styl cyberpunk (motyw Neon City): ścięte rogi, neonowe obwódki
+
+
 def apply_theme(name):
     globals().update(THEMES.get(resolve_theme(name), THEMES["Ciepły"]))
+    NEON["on"] = resolve_theme(name) == "Neon City"
+
+
+def chamfer_pts(pos, size, c=None):
+    """Prostokąt ze ściętym lewym górnym i prawym dolnym rogiem (punkty obrysu)."""
+    x, y = pos
+    w, h = max(size[0], 0), max(size[1], 0)
+    c = min(c if c is not None else dp(10), w / 3, h / 3)
+    return [x, y + c, x, y + h, x + w - c, y + h, x + w, y + h - c, x + w, y, x + c, y]
+
+
+def _register_kv_helpers():
+    from kivy.lang import global_idmap
+    global_idmap["chamfer"] = chamfer
+    global_idmap["chamfer_pts"] = chamfer_pts
+
+
+def chamfer(pos, size, c=None):
+    """To samo jako wierzchołki siatki (Mesh, triangle_fan) - wypełnienie."""
+    pts = chamfer_pts(pos, size, c)
+    out = []
+    for i in range(0, len(pts), 2):
+        out += [pts[i], pts[i + 1], 0, 0]
+    return out
 
 
 PHOTO_THEME = "Ze zdjęcia"
@@ -2174,16 +2223,33 @@ class RoundInput(TextInput):
         super().__init__(**kw)
         # grupa zachowuje kolejność: kolor, tekstura, kształt (samo insert ją psuło)
         grp = InstructionGroup()
-        grp.add(Color(*CARD))
-        self._bg = RoundedRectangle(radius=[dp(14)], texture=white_tex())
-        grp.add(self._bg)
+        self._neon = NEON["on"]
+        if self._neon:                          # cyberpunk: ścięte rogi i cyjanowa obwódka
+            grp.add(Color(*CARD))
+            self._bg = Mesh(mode="triangle_fan", indices=[0, 1, 2, 3, 4, 5])
+            grp.add(self._bg)
+            self._line_c = Color(*MUTED[:3], 0.6)
+            grp.add(self._line_c)
+            self._line = Line(width=1.1, close=True)
+            grp.add(self._line)
+            self.bind(focus=lambda *_: setattr(self._line_c, "rgba",
+                                               (*ACCENT[:3], 1) if self.focus else (*MUTED[:3], 0.6)))
+        else:
+            grp.add(Color(*CARD))
+            self._bg = RoundedRectangle(radius=[dp(14)], texture=white_tex())
+            grp.add(self._bg)
         self.canvas.before.insert(0, grp)
         self.bind(pos=self._update_bg, size=self._update_bg)
         self._update_bg()
 
     def _update_bg(self, *_):
-        self._bg.pos = (self.x + dp(3), self.y + dp(3))
-        self._bg.size = (max(self.width - dp(6), 0), max(self.height - dp(6), 0))
+        pos = (self.x + dp(3), self.y + dp(3))
+        size = (max(self.width - dp(6), 0), max(self.height - dp(6), 0))
+        if self._neon:
+            self._bg.vertices = chamfer(pos, size)
+            self._line.points = chamfer_pts(pos, size)
+            return
+        self._bg.pos, self._bg.size = pos, size
 
 
 class RoundPopup(Popup):
@@ -2501,6 +2567,34 @@ class FxBack(Widget):
                 self.stars.remove(st)
 
 
+class ScanLines(Widget):
+    """Delikatne poziome linie na wierzchu (jak stary monitor) - nie łapie dotyku."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.bind(size=self.draw, pos=self.draw)
+
+    def draw(self, *_):
+        self.canvas.clear()
+        with self.canvas:
+            Color(0, 0, 0, 0.13)
+            y = self.y
+            while y < self.top:
+                Rectangle(pos=(self.x, y), size=(self.width, dp(1)))
+                y += dp(3)
+            Color(*MUTED[:3], 0.05)
+            Rectangle(pos=(self.x, self.top - dp(2)), size=(self.width, dp(2)))
+
+    def on_touch_down(self, touch):
+        return False
+
+    def on_touch_move(self, touch):
+        return False
+
+    def on_touch_up(self, touch):
+        return False
+
+
 class FxFront(Widget):
     """Wierzch: konfetti, iskry, fale, błysk i neonowa ramka pulsująca w rytm."""
 
@@ -2517,6 +2611,11 @@ class FxFront(Widget):
 
     def _layout(self, *_):
         self.flash.pos, self.flash.size = self.pos, self.size
+        if NEON["on"]:                          # cyberpunk: ramka ze ściętymi rogami
+            self.border.points = chamfer_pts((self.x + dp(3), self.y + dp(3)),
+                                             (max(self.width - dp(6), 1), max(self.height - dp(6), 1)), dp(26))
+            self.border.close = True
+            return
         self.border.rounded_rectangle = (self.x + dp(3), self.y + dp(3),
                                          max(self.width - dp(6), 1), max(self.height - dp(6), 1),
                                          dp(24))
@@ -3159,9 +3258,74 @@ BoxLayout:
 """
 
 
+NEON_POPUP_OLD = """    canvas.after:
+        PopMatrix
+    background: ''
+    background_color: BG_POP"""
+NEON_POPUP_NEW = """    canvas.after:
+        Color:
+            rgba: ACCENT
+        Line:
+            points: chamfer_pts((self.x + dp(1), self.y + dp(1)), (self.width - dp(2), self.height - dp(2)), dp(18))
+            close: True
+            width: 1.3
+        Color:
+            rgba: MUTED
+        Line:
+            points: [self.right - dp(40), self.top - dp(6), self.right - dp(6), self.top - dp(6), self.right - dp(6), self.top - dp(40)]
+            width: 2
+        Line:
+            points: [self.x + dp(6), self.y + dp(40), self.x + dp(6), self.y + dp(6), self.x + dp(40), self.y + dp(6)]
+            width: 2
+        PopMatrix
+    background: ''
+    background_color: BG_POP"""
+
+
+_register_kv_helpers()
+
+
+def neon_kv(body):
+    """Przerabia style na cyberpunk: każdy zaokrąglony prostokąt -> ścięte rogi;
+    wypełnienia dostają neonową obwódkę (maski Stencil zostają bez obwódki)."""
+    lines = body.split("\n")
+    out, i, last_rgba, prev = [], 0, None, ""
+    while i < len(lines):
+        ln = lines[i]
+        st = ln.strip()
+        if st.startswith("rgba:"):
+            last_rgba = st[5:].strip()
+        if st == "RoundedRectangle:":
+            ind = ln[:len(ln) - len(ln.lstrip())]
+            j, props = i + 1, {}
+            while j < len(lines) and lines[j].startswith(ind + " ") and ":" in lines[j]:
+                k, v = lines[j].strip().split(":", 1)
+                props[k.strip()] = v.strip()
+                j += 1
+            pos, size = props.get("pos", "self.pos"), props.get("size", "self.size")
+            out += [f"{ind}Mesh:", f"{ind}    vertices: chamfer(({pos}), ({size}))",
+                    f"{ind}    indices: [0, 1, 2, 3, 4, 5]", f"{ind}    mode: 'triangle_fan'"]
+            if prev not in ("StencilPush", "StencilUnUse") and "texture" not in props:
+                out += [f"{ind}Color:", f"{ind}    rgba: NEON_LINE",
+                        f"{ind}Line:", f"{ind}    points: chamfer_pts(({pos}), ({size}))",
+                        f"{ind}    close: True", f"{ind}    width: 1.1"]
+                if last_rgba:
+                    out += [f"{ind}Color:", f"{ind}    rgba: {last_rgba}"]
+            i, prev = j, "RoundedRectangle"
+            continue
+        out.append(ln)
+        if st:
+            prev = st
+        i += 1
+    return "\n".join(out).replace(NEON_POPUP_OLD, NEON_POPUP_NEW)
+
+
 def make_kv():
     g = globals()
-    return "".join(f"#:set {k} {tuple(g[k])}\n" for k in THEME_KEYS) + KV_BODY
+    head = "".join(f"#:set {k} {tuple(g[k])}\n" for k in THEME_KEYS)
+    if NEON["on"]:
+        return head + f"#:set NEON_LINE {tuple(MUTED[:3]) + (0.55,)}\n" + neon_kv(KV_BODY)
+    return head + KV_BODY
 
 
 # ---------------------------------------------------------------- aplikacja
@@ -3205,6 +3369,11 @@ class MuzykaApp(App):
 
     def build(self):
         self.title = "Leox Player"
+        if IS_DESKTOP:
+            icon = Path(__file__).with_name("icon.png")
+            if icon.exists():
+                self.icon = str(icon)
+            Window.bind(on_key_down=self.desktop_keys)
         threading.Thread(target=patch_ytdlp, daemon=True).start()
         Clock.schedule_once(lambda dt: self.online_start(), 1.5)
         Clock.schedule_once(lambda dt: self.check_update(), 8)
@@ -3892,6 +4061,31 @@ class MuzykaApp(App):
 
     def stream(self, v):
         self.play_now((v["url"], v["title"], v["channel"], "YouTube", v["dur"]))
+
+    def desktop_keys(self, _win, key, _scancode, _text, mods):
+        """Klawiatura na komputerze: spacja, strzałki, Ctrl+F, Ctrl+Q."""
+        focused = any(getattr(w, "focus", False) for w in self.root.walk() if isinstance(w, TextInput))
+        ctrl = "ctrl" in mods
+        if ctrl and key == ord("f"):
+            self.root.ids.search.focus = True
+            return True
+        if ctrl and key == ord("q"):
+            self.stop()
+            return True
+        if focused:
+            return False
+        if key == 32:                            # spacja
+            self.toggle()
+        elif key == 275:                         # strzałka w prawo
+            self.next() if ctrl else self.player.seek(self.player.position() + 10)
+        elif key == 276:                         # strzałka w lewo
+            self.prev() if ctrl else self.player.seek(max(0, self.player.position() - 10))
+        elif key in (273, 274):                  # góra / dół - głośność
+            self.player.set_volume(self.player.vol + (0.05 if key == 273 else -0.05))
+            self.set_status(f"Głośność: {int(self.player.vol * 100)}%")
+        else:
+            return False
+        return True
 
     def next(self, auto=False, fade=0):
         if auto:
@@ -5348,9 +5542,11 @@ class MuzykaApp(App):
         rows = [
             ("Społeczność: czat, wspólna muzyka, profil" + (" (ADMIN)" if self.is_admin() else ""),
              lambda b: self.show_online()),
+        ] + ([] if IS_DESKTOP else [
             (f"Sprawdź aktualizacje (masz {self.app_version()})", lambda b: self.check_update(True)),
             (f"Automatyczne aktualizacje: {'wł.' if self.auto_update_on() else 'wył.'}",
              lambda b: self.toggle_auto_update()),
+        ]) + [
             ("Szukaj wszędzie (biblioteka, YouTube, radio)", lambda b: self.show_global_search()),
             (f"Wyślij na komputer / telewizor{' (' + self.cast.name + ')' if self.cast else ''}",
              lambda b: self.show_cast_menu()),
@@ -5543,6 +5739,13 @@ class MuzykaApp(App):
         self.fx_front = FxFront(border=self.lib.get_setting("neon", "1") == "1")
         Window.add_widget(self.fx_back, canvas="before")
         Window.add_widget(self.fx_front)
+        sc = getattr(self, "scanlines", None)
+        if sc is not None and sc.parent:
+            sc.parent.remove_widget(sc)
+        self.scanlines = None
+        if NEON["on"]:                          # linie skanowania na całym ekranie (styl CRT)
+            self.scanlines = ScanLines()
+            Window.add_widget(self.scanlines)
 
     def fx_tick(self, dt):
         self.player.fade_step()
