@@ -48,6 +48,7 @@ CLI = _cli_args()
 
 # Komputer (Ubuntu/Linux, Windows, Mac) - nie Android i nie Pydroid
 IS_DESKTOP = "ANDROID_ARGUMENT" not in os.environ and "ANDROID_ROOT" not in os.environ
+DESKTOP_SCREEN = None
 if IS_DESKTOP:
     os.makedirs(os.path.join(os.path.expanduser("~"), ".config"), exist_ok=True)   # Kivy trzyma tu dane
     from kivy.config import Config
@@ -66,6 +67,7 @@ if IS_DESKTOP:
                 pass
         return None
     _ss = _screen_size()
+    DESKTOP_SCREEN = _ss
     _wh = min(940, _ss[1] - 110) if _ss else 860         # pionowe okno, mieści się nad panelem
     _wh = max(_wh, 560)
     _ww = max(420, int(_wh * 0.6))
@@ -3374,6 +3376,8 @@ class MuzykaApp(App):
             if icon.exists():
                 self.icon = str(icon)
             Window.bind(on_key_down=self.desktop_keys)
+            Window.bind(size=lambda *_: Clock.schedule_once(self.apply_orientation, 0.15))
+            Clock.schedule_once(self.start_layout, 0.3)
         threading.Thread(target=patch_ytdlp, daemon=True).start()
         Clock.schedule_once(lambda dt: self.online_start(), 1.5)
         Clock.schedule_once(lambda dt: self.check_update(), 8)
@@ -5542,7 +5546,9 @@ class MuzykaApp(App):
         rows = [
             ("Społeczność: czat, wspólna muzyka, profil" + (" (ADMIN)" if self.is_admin() else ""),
              lambda b: self.show_online()),
-        ] + ([] if IS_DESKTOP else [
+        ] + ([(f"Układ okna: {dict(self.LAYOUTS).get(self.layout_mode(), 'automatyczny')}"
+               "  (zmień: automatyczny / pionowy / poziomy)", lambda b: self.cycle_layout())]
+             if IS_DESKTOP else []) + ([] if IS_DESKTOP else [
             (f"Sprawdź aktualizacje (masz {self.app_version()})", lambda b: self.check_update(True)),
             (f"Automatyczne aktualizacje: {'wł.' if self.auto_update_on() else 'wył.'}",
              lambda b: self.toggle_auto_update()),
@@ -5826,6 +5832,8 @@ class MuzykaApp(App):
             elif isinstance(w, RoundToggle) and self.shuffle:
                 w.state = "down"
         self.refresh()
+        if IS_DESKTOP:
+            Clock.schedule_once(self.apply_orientation, 0)
         if self.active and not self.player.paused:
             self.pulse_start()
         self.setup_fx()
@@ -10359,6 +10367,112 @@ class UpdatePlus:
 
 
 for _name, _fn in list(vars(UpdatePlus).items()):
+    if not _name.startswith("__"):
+        setattr(MuzykaApp, _name, _fn)
+
+
+# =====================================================================
+#  LEOX PLAYER - UKŁAD POZIOMY NA KOMPUTERZE
+#  Szerokie okno: lista i wyszukiwarka z lewej, odtwarzanie z prawej.
+# =====================================================================
+class LandscapePlus:
+    LAYOUTS = (("auto", "automatyczny"), ("pion", "pionowy"), ("poziom", "poziomy"))
+
+    def start_layout(self, *_):
+        if self.layout_mode() == "poziom":
+            self.resize_for_layout("poziom")
+        self.apply_orientation()
+
+    def layout_mode(self):
+        return self.lib.get_setting("uklad", "auto")
+
+    def want_landscape(self):
+        m = self.layout_mode()
+        if m in ("pion", "poziom"):
+            return m == "poziom"
+        return Window.width > Window.height * 1.15
+
+    def cycle_layout(self):
+        keys = [k for k, _ in self.LAYOUTS]
+        m = keys[(keys.index(self.layout_mode()) + 1) % len(keys)] if self.layout_mode() in keys else "auto"
+        self.lib.set_setting("uklad", m)
+        self.resize_for_layout(m)
+        Clock.schedule_once(self.apply_orientation, 0.2)
+        self.set_status("Układ okna: " + dict(self.LAYOUTS)[m])
+
+    def resize_for_layout(self, m):
+        """Zmienia rozmiar okna na pionowy albo poziomy (w granicach ekranu)."""
+        sw, sh = DESKTOP_SCREEN or (1366, 768)
+        if m == "poziom":
+            h = min(820, sh - 110)
+            w = min(int(h * 1.65), sw - 60)
+        elif m == "pion":
+            h = max(560, min(940, sh - 110))
+            w = max(420, int(h * 0.6))
+        else:
+            return
+        Window.size = (w, h)
+        try:
+            Window.left, Window.top = max(0, (sw - w) // 2), max(30, (sh - h) // 2)
+        except Exception:
+            pass
+
+    def apply_orientation(self, *_):
+        if not IS_DESKTOP or self.root is None:
+            return
+        st = self.__dict__.setdefault("_land", {})
+        root = self.root
+        land = self.want_landscape()
+        if st.get("root") is root and st.get("land") == land:
+            return
+        if st.get("root") is not root:
+            st.clear()
+            st["root"], st["land"] = root, False
+        if land == st["land"]:
+            return
+        if land:
+            kids = list(reversed(root.children))      # od góry do dołu
+            if len(kids) < 9:
+                return
+            for w in kids:
+                root.remove_widget(w)
+            left = BoxLayout(orientation="vertical", spacing=dp(2))
+            right = BoxLayout(orientation="vertical", spacing=dp(4), size_hint_x=0.47,
+                              padding=(dp(10), dp(4), 0, 0))
+            for w in kids[:3]:                        # pasek, zakładki, lista
+                left.add_widget(w)
+            icon = str(Path(__file__).with_name("icon.png"))
+            big = AsyncImage(fit_mode="contain", source=self.cover or icon)
+
+            def upd(*_):
+                big.source = self.cover or icon
+            self.bind(cover=upd)
+            right.add_widget(big)
+            for w in kids[3:]:                        # status, wizualizacja, teraz gra, suwak, przyciski
+                right.add_widget(w)
+            root.orientation = "horizontal"
+            root.add_widget(left)
+            root.add_widget(right)
+            st.update(kids=kids, left=left, right=right, upd=upd)
+        else:
+            kids = st.get("kids") or []
+            for w in kids:
+                if w.parent:
+                    w.parent.remove_widget(w)
+            for k in ("left", "right"):
+                if st.get(k) is not None and st[k].parent:
+                    root.remove_widget(st[k])
+            if st.get("upd"):
+                self.unbind(cover=st["upd"])
+            root.orientation = "vertical"
+            for w in kids:
+                root.add_widget(w)
+            for k in ("kids", "left", "right", "upd"):
+                st.pop(k, None)
+        st["land"] = land
+
+
+for _name, _fn in list(vars(LandscapePlus).items()):
     if not _name.startswith("__"):
         setattr(MuzykaApp, _name, _fn)
 
