@@ -5596,6 +5596,7 @@ class MuzykaApp(App):
             (f"Budzik: {alarm}", lambda b: self.ask_alarm()),
             ("Eksportuj playlisty (M3U)", lambda b: self.export_m3u()),
             ("Importuj playlisty (M3U)", lambda b: self.import_m3u()),
+            ("Importuj playlistę z pliku (.m3u, np. z telefonu)", lambda b: self.import_m3u_pick()),
             ("Kopia zapasowa biblioteki", lambda b: self.backup_db()),
             ("Przywróć kopię zapasową", lambda b: self.confirm_restore()),
             ("Skanuj bibliotekę", lambda b: self.scan()),
@@ -5980,27 +5981,80 @@ class MuzykaApp(App):
         if not files:
             self.set_status(f"Brak plików .m3u w {folder}")
             return
-        known = {r[0] for r in self.lib.tracks()}
-        added = 0
-        for f in files:
-            name = f.stem
-            if name in self.SPECIAL:
-                name += " (import)"
-            have = set()
-            pid = next((i for i, n in self.lib.playlists() if n == name), None)
-            if pid is not None:
-                have = {r[0] for r in self.lib.playlist_tracks(pid)}
-            for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                path = line if line.startswith("/") else str((f.parent / line).resolve())
-                if path in known and path not in have:
-                    self.lib.add_to_playlist(name, path)
-                    have.add(path)
-                    added += 1
+        added = sum(self.import_m3u_file(f)[0] for f in files)
         self.set_status(f"Zaimportowano utworów do playlist: {added}")
         self.refresh()
+
+    def m3u_index(self):
+        """Indeksy biblioteki do dopasowania utworów z innego urządzenia."""
+        by_path, by_id, by_name, by_title = set(), {}, {}, {}
+        for r in self.lib.tracks():
+            p = r[0]
+            by_path.add(p)
+            m = YT_ID_RE.search(Path(p).name)
+            if m:
+                by_id.setdefault(m.group(1), p)
+            by_name.setdefault(Path(p).name.casefold(), p)
+            by_title.setdefault(f"{r[2] or ''} - {r[1] or ''}".casefold().strip(" -"), p)
+            by_title.setdefault((r[1] or "").casefold(), p)
+        return by_path, by_id, by_name, by_title
+
+    def import_m3u_file(self, f, name=None, idx=None):
+        """Wczytuje jedną playlistę M3U; ścieżki z telefonu dopasowuje do plików na tym urządzeniu.
+        Zwraca (dodane, nieznalezione)."""
+        f = Path(f)
+        name = name or f.stem
+        if name in self.SPECIAL:
+            name += " (import)"
+        by_path, by_id, by_name, by_title = idx or self.m3u_index()
+        have = set()
+        pid = next((i for i, n in self.lib.playlists() if n == name), None)
+        if pid is not None:
+            have = {r[0] for r in self.lib.playlist_tracks(pid)}
+        added, missing, title = 0, 0, ""
+        for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = line.strip()
+            if line.startswith("#EXTINF"):
+                title = line.split(",", 1)[1].strip() if "," in line else ""
+                continue
+            if not line or line.startswith("#"):
+                continue
+            path = line if line.startswith("/") else str((f.parent / line).resolve())
+            hit = path if path in by_path else None
+            if not hit:
+                m = YT_ID_RE.search(Path(line).name)
+                hit = by_id.get(m.group(1)) if m else None
+            if not hit:
+                hit = by_name.get(Path(line).name.casefold())
+            if not hit and title:
+                hit = by_title.get(title.casefold())
+            title = ""
+            if not hit:
+                missing += 1
+                continue
+            if hit not in have:
+                self.lib.add_to_playlist(name, hit)
+                have.add(hit)
+                added += 1
+        return added, missing
+
+    def import_m3u_pick(self):
+        def picked(path, fname):
+            if not path:
+                self.set_status(fname)
+                return
+            name = Path(fname).stem or "Playlista"
+            added, missing = self.import_m3u_file(path, name)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            msg = f"Playlista \"{name}\": dodano {added}"
+            if missing:
+                msg += f", brak na tym urządzeniu: {missing} (skopiuj te pliki do folderu Muzyka)"
+            self.set_status(msg)
+            self.refresh()
+        self.pick_file("audio/x-mpegurl", picked)
 
     def backup_db(self):
         dest = self.export_dir / f"muzyka-kopia-{datetime.date.today().isoformat()}.db"
@@ -9983,7 +10037,8 @@ class OnlinePlus:
             if IS_DESKTOP and shutil.which("zenity"):          # okno wyboru pliku na Ubuntu
                 import subprocess
                 filt = {"image/*": "Obrazy | *.jpg *.jpeg *.png *.webp *.JPG *.PNG",
-                        "audio/*": "Muzyka | *.mp3 *.m4a *.flac *.ogg *.opus *.wav *.aac *.webm"}.get(mime)
+                        "audio/*": "Muzyka | *.mp3 *.m4a *.flac *.ogg *.opus *.wav *.aac *.webm",
+                        "audio/x-mpegurl": "Playlisty | *.m3u *.m3u8"}.get(mime)
 
                 def work():
                     args = ["zenity", "--file-selection", "--title=Wybierz plik"]
