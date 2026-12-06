@@ -5967,7 +5967,11 @@ class MuzykaApp(App):
             for pid, name in self.lib.playlists():
                 lines = ["#EXTM3U"]
                 for path, title, artist, _al, dur in self.lib.playlist_tracks(pid):
-                    lines += [f"#EXTINF:{int(dur or 0)},{artist or '?'} - {title}", path]
+                    lines.append(f"#EXTINF:{int(dur or 0)},{artist or '?'} - {title}")
+                    m = YT_ID_RE.search(Path(path).name)
+                    if m:                       # link: inne urządzenie pobierze brakujący utwór
+                        lines.append(f"#LEOX-YT:https://www.youtube.com/watch?v={m.group(1)}")
+                    lines.append(path)
                 (out / f"{safe_name(name)}.m3u").write_text("\n".join(lines) + "\n",
                                                             encoding="utf-8")
                 n += 1
@@ -5981,8 +5985,15 @@ class MuzykaApp(App):
         if not files:
             self.set_status(f"Brak plików .m3u w {folder}")
             return
-        added = sum(self.import_m3u_file(f)[0] for f in files)
-        self.set_status(f"Zaimportowano utworów do playlist: {added}")
+        added, fetch = 0, 0
+        for f in files:
+            a, _miss, todo = self.import_m3u_file(f)
+            added += a
+            fetch += self.m3u_fetch_missing(f.stem if f.stem not in self.SPECIAL else f.stem + " (import)", todo)
+        msg = f"Zaimportowano utworów do playlist: {added}"
+        if fetch:
+            msg += f"; pobieranie z YouTube: {fetch} (dopiszą się po pobraniu)"
+        self.set_status(msg)
         self.refresh()
 
     def m3u_index(self):
@@ -6001,7 +6012,7 @@ class MuzykaApp(App):
 
     def import_m3u_file(self, f, name=None, idx=None):
         """Wczytuje jedną playlistę M3U; ścieżki z telefonu dopasowuje do plików na tym urządzeniu.
-        Zwraca (dodane, nieznalezione)."""
+        Zwraca (dodane, nieznalezione, [(id YouTube, tytuł)] do pobrania)."""
         f = Path(f)
         name = name or f.stem
         if name in self.SPECIAL:
@@ -6011,11 +6022,14 @@ class MuzykaApp(App):
         pid = next((i for i, n in self.lib.playlists() if n == name), None)
         if pid is not None:
             have = {r[0] for r in self.lib.playlist_tracks(pid)}
-        added, missing, title = 0, 0, ""
+        added, missing, title, yt, todo = 0, 0, "", "", []
         for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
             line = line.strip()
             if line.startswith("#EXTINF"):
                 title = line.split(",", 1)[1].strip() if "," in line else ""
+                continue
+            if line.startswith("#LEOX-YT:"):
+                yt = line[len("#LEOX-YT:"):].strip()
                 continue
             if not line or line.startswith("#"):
                 continue
@@ -6028,15 +6042,41 @@ class MuzykaApp(App):
                 hit = by_name.get(Path(line).name.casefold())
             if not hit and title:
                 hit = by_title.get(title.casefold())
-            title = ""
             if not hit:
                 missing += 1
+                m = YT_ID_RE.search(yt) or YT_ID_RE.search(Path(line).name)
+                vid = m.group(1) if m else ""
+                if not vid and "v=" in yt:
+                    vid = yt.split("v=", 1)[1][:11]
+                if vid:
+                    todo.append((vid, title))
+                title, yt = "", ""
                 continue
+            title, yt = "", ""
             if hit not in have:
                 self.lib.add_to_playlist(name, hit)
                 have.add(hit)
                 added += 1
-        return added, missing
+        return added, missing, todo
+
+    def m3u_fetch_missing(self, name, todo):
+        """Brakujące utwory z playlisty pobiera z YouTube; po pobraniu dopisuje je do playlisty."""
+        for vid, title in todo:
+            self.download(f"https://www.youtube.com/watch?v={vid}", quiet=True, title=title or vid,
+                          on_done=lambda ok, vid=vid: Clock.schedule_once(
+                              lambda dt: self.m3u_after_dl(name, vid, ok)))
+        return len(todo)
+
+    def m3u_after_dl(self, name, vid, ok):
+        hit = next((r[0] for r in self.lib.tracks() if f"[{vid}]" in Path(r[0]).name), None)
+        if hit:
+            pid = next((i for i, n in self.lib.playlists() if n == name), None)
+            have = {r[0] for r in self.lib.playlist_tracks(pid)} if pid is not None else set()
+            if hit not in have:
+                self.lib.add_to_playlist(name, hit)
+            self.refresh()
+        elif ok is False:
+            self.set_status(f"Nie udało się pobrać utworu do playlisty \"{name}\" ({vid})")
 
     def import_m3u_pick(self):
         def picked(path, fname):
@@ -6044,14 +6084,19 @@ class MuzykaApp(App):
                 self.set_status(fname)
                 return
             name = Path(fname).stem or "Playlista"
-            added, missing = self.import_m3u_file(path, name)
+            if name in self.SPECIAL:
+                name += " (import)"
+            added, missing, todo = self.import_m3u_file(path, name)
             try:
                 os.remove(path)
             except OSError:
                 pass
+            fetch = self.m3u_fetch_missing(name, todo)
             msg = f"Playlista \"{name}\": dodano {added}"
-            if missing:
-                msg += f", brak na tym urządzeniu: {missing} (skopiuj te pliki do folderu Muzyka)"
+            if fetch:
+                msg += f", pobieranie z YouTube: {fetch} (dopiszą się po pobraniu)"
+            if missing - fetch > 0:
+                msg += f", bez linku do pobrania: {missing - fetch}"
             self.set_status(msg)
             self.refresh()
         self.pick_file("audio/x-mpegurl", picked)
