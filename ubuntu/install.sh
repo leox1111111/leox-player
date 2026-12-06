@@ -22,7 +22,7 @@ fi
 
 echo "== Pakiety systemowe"
 sudo apt-get update -qq
-sudo apt-get install -y -qq git mpv zenity python3 python3-venv python3-pip \
+sudo apt-get install -y -qq git mpv zenity libnotify-bin x11-xserver-utils python3 python3-venv python3-pip \
   libmtdev1 xclip libgl1 libsdl2-2.0-0 >/dev/null
 
 echo "== Aplikacja"
@@ -51,6 +51,7 @@ if [ ! -f "\$STAMP" ] || [ -n "\$(find "\$STAMP" -mtime +3 2>/dev/null)" ]; then
   (timeout 120 "\$VENV/bin/pip" install -q -U yt-dlp >/dev/null 2>&1 && touch "\$STAMP") &
 fi
 cd "\$APP"
+export SDL_VIDEO_X11_WMCLASS=leox-player
 exec "\$VENV/bin/python" main.py "\$@"
 EOF
 chmod +x "$BIN/leox-player"
@@ -62,13 +63,15 @@ Type=Application
 Name=Leox Player
 Comment=Muzyka, YouTube, radio i czat
 Exec=$BIN/leox-player
-Icon=$APP/icon.png
+Icon=$APP/ubuntu/leox-desktop.png
 Terminal=false
 Categories=AudioVideo;Audio;Player;
-StartupWMClass=Leox Player
+StartupWMClass=leox-player
+Keywords=muzyka;music;youtube;radio;player;
 EOF
 update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
 
 echo
 echo "Gotowe. Uruchom: Leox Player w menu aplikacji albo polecenie: leox-player"
+echo "Odinstalowanie: bash $APP/ubuntu/uninstall.sh"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "(Jeśli polecenie nie działa, wyloguj się i zaloguj ponownie.)";; esac

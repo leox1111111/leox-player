@@ -254,6 +254,7 @@ def chamfer_pts(pos, size, c=None):
 
 def _register_kv_helpers():
     from kivy.lang import global_idmap
+    global_idmap["DESK"] = IS_DESKTOP
     global_idmap["chamfer"] = chamfer
     global_idmap["chamfer_pts"] = chamfer_pts
 
@@ -2178,6 +2179,31 @@ class RemotePlayer:
 class Springy:
     """Przycisk lekko się wciska, odbija i rozchodzi się po nim fala od palca."""
     pscale = NumericProperty(1)
+    hover = NumericProperty(0)                  # komputer: kursor nad przyciskiem
+
+    def on_hover(self, _w, v):
+        g = self.__dict__.get("_hov")
+        if g is None:
+            if v <= 0:
+                return
+            c = Color(*ACCENT[:3], 0)
+            ln = Line(width=1.6, close=True)
+            self.canvas.after.add(c)
+            self.canvas.after.add(ln)
+            g = self.__dict__["_hov"] = (c, ln)
+            self.bind(pos=self._hov_shape, size=self._hov_shape)
+            self._hov_shape()
+        g[0].a = 0.9 * v
+
+    def _hov_shape(self, *_):
+        g = self.__dict__.get("_hov")
+        if not g:
+            return
+        pos, size = (self.x + dp(3), self.y + dp(3)), (max(self.width - dp(6), 1), max(self.height - dp(6), 1))
+        if NEON["on"]:
+            g[1].points = chamfer_pts(pos, size)
+        else:
+            g[1].rounded_rectangle = (*pos, *size, dp(14))
     ripple_r = NumericProperty(0)
     ripple_a = NumericProperty(0)
     rx = NumericProperty(0)
@@ -2785,6 +2811,14 @@ class WordLabel(Label):
 class TrackRow(RecycleDataViewBehavior, BoxLayout):
     ox = NumericProperty(0)
 
+    def on_touch_down(self, touch):
+        if getattr(touch, "button", "") == "right" and self.collide_point(*touch.pos):
+            app = App.get_running_app()
+            if app is not None and getattr(self, "idx", None) is not None:
+                app.side_action(self.idx)        # prawy przycisk = menu utworu
+                return True
+        return super().on_touch_down(touch)
+
     def refresh_view_attrs(self, rv, index, data):
         res = super().refresh_view_attrs(rv, index, data)
         app = App.get_running_app()
@@ -3058,10 +3092,10 @@ BoxLayout:
             on_text: app.refresh()
             on_text_validate: app.show_global_search(self.text)
         RoundButton:
-            text: 'Mów'
+            text: 'Kolejka' if DESK else 'Mów'
             size_hint_x: None
-            width: dp(60)
-            on_release: app.voice_search()
+            width: dp(84) if DESK else dp(60)
+            on_release: app.set_view('Kolejka') if DESK else app.voice_search()
     BoxLayout:
         size_hint_y: None
         height: dp(52)
@@ -3372,10 +3406,8 @@ class MuzykaApp(App):
     def build(self):
         self.title = "Leox Player"
         if IS_DESKTOP:
-            icon = Path(__file__).with_name("icon.png")
-            if icon.exists():
-                self.icon = str(icon)
             Window.bind(on_key_down=self.desktop_keys)
+            Clock.schedule_once(self.desktop_start, 0.5)
             Window.bind(size=lambda *_: Clock.schedule_once(self.apply_orientation, 0.15))
             Clock.schedule_once(self.start_layout, 0.3)
         threading.Thread(target=patch_ytdlp, daemon=True).start()
@@ -5601,6 +5633,13 @@ class MuzykaApp(App):
             ("Przywróć kopię zapasową", lambda b: self.confirm_restore()),
             ("Skanuj bibliotekę", lambda b: self.scan()),
         ]
+        if IS_DESKTOP:                          # na komputerze bez funkcji telefonu
+            phone_only = ("Szukaj głosem", "Potrząśnij", "Efekty w rytm muzyki", "Korektor dźwięku",
+                          "Tryb samochodowy")
+            rows = [(t, fn) for t, fn in rows if not t.startswith(phone_only)]
+            rows = [("Zapisz kopię do pliku (playlisty, ulubione...)", fn)
+                    if t.startswith("Wyślij kopię") else (t, fn) for t, fn in rows]
+            rows.append(("Skróty klawiszowe", lambda b: self.show_shortcuts()))
         self.list_popup("Więcej", [{"text": t, "tap": fn} for t, fn in rows])
 
     def toggle_setting(self, key, label):
@@ -10573,6 +10612,141 @@ class LandscapePlus:
 
 
 for _name, _fn in list(vars(LandscapePlus).items()):
+    if not _name.startswith("__"):
+        setattr(MuzykaApp, _name, _fn)
+
+
+# =====================================================================
+#  LEOX PLAYER - DODATKI NA KOMPUTER
+#  Podświetlanie pod kursorem, tytuł okna z utworem, powiadomienia
+#  z czatu w systemie (notify-send), lista skrótów klawiszowych.
+# =====================================================================
+class DesktopPlus:
+    def desktop_start(self, *_):
+        icon = Path(__file__).with_name("ubuntu") / "leox-desktop.png"
+        if icon.exists():
+            self.icon = str(icon)
+            try:
+                Window.set_icon(str(icon))
+            except Exception:
+                pass
+        self._hover_w, self._hover_pos, self._hover_ev = None, None, None
+        Window.bind(mouse_pos=self.desktop_mouse)
+        self.bind(now_text=self.desktop_title, now_sub=self.desktop_title)
+        Clock.schedule_interval(self.desktop_notify_tick, 45)
+
+    # --- tytuł okna
+    def desktop_title(self, *_):
+        t = self.now_text if self.active else ""
+        sub = self.now_sub if self.active else ""
+        title = f"{sub} - {t}" if sub and t else (t or "")
+        try:
+            Window.set_title(f"{title}  |  Leox Player" if title else "Leox Player")
+        except Exception:
+            pass
+
+    # --- podświetlenie pod kursorem
+    def desktop_mouse(self, _win, pos):
+        self._hover_pos = pos
+        if self._hover_ev is None:
+            self._hover_ev = Clock.schedule_once(self.desktop_hover_check, 1 / 30)
+
+    def desktop_hover_check(self, _dt):
+        self._hover_ev = None
+        pos = self._hover_pos
+        found = None
+        if pos is not None:
+            for top in list(Window.children):    # najwyżej leżące okno pierwsze
+                if top is getattr(self, "scanlines", None) or top is getattr(self, "fx_front", None):
+                    continue
+                for w in top.walk(restrict=True):
+                    if isinstance(w, Springy) and not getattr(w, "disabled", False) \
+                            and w.collide_point(*w.to_widget(*pos)):
+                        found = w
+                if found is not None or isinstance(top, ModalView):
+                    break
+        if found is not self._hover_w:
+            if self._hover_w is not None:
+                anim(self._hover_w, d=0.15, hover=0)
+            if found is not None:
+                anim(found, d=0.12, hover=1)
+            self._hover_w = found
+        try:
+            Window.set_system_cursor("hand" if found is not None else "arrow")
+        except Exception:
+            pass
+
+    # --- powiadomienia z czatu w systemie
+    def desktop_notify_tick(self, *_):
+        import shutil
+        if not self.online_ready() or not getattr(self, "supa", None) or not self.supa.logged_in():
+            return
+        if self.lib.get_setting("powiadomienia", "1") != "1" or not shutil.which("notify-send"):
+            return
+        if not self.is_active_user():
+            return
+        supa, me = self.supa, self.online_me or {}
+        last = int(self.lib.get_setting("desk_last_msg", "0") or 0)
+        admin = self.is_admin()
+
+        def work():
+            if not last:
+                top = supa.select("messages", "select=id&order=id.desc&limit=1")
+                return (top[0]["id"] if top else 0), [], None
+            msgs = supa.select("messages", "select=id,content,user_id,deleted,"
+                               f"profiles(username,display_name)&id=gt.{last}&order=id.asc&limit=30")
+            pend = supa.select("profiles", "status=eq.pending&select=id,username") if admin else None
+            return (max([m["id"] for m in msgs] + [last])), msgs, pend
+
+        def done(res):
+            if isinstance(res, Exception):
+                return
+            new_last, msgs, pend = res
+            self.lib.set_setting("desk_last_msg", str(new_last))
+            try:
+                chat_open = time.time() - float(self.lib.get_setting("czat_otwarty", "0") or 0) < 12
+            except ValueError:
+                chat_open = False
+            new = [m for m in msgs if m.get("user_id") != supa.uid and not m.get("deleted")]
+            if new and not chat_open:
+                def who(m):
+                    p = m.get("profiles") or {}
+                    return p.get("display_name") or p.get("username") or "?"
+                tag = "@" + (me.get("username") or "~")
+                title = ("Ktoś Cię wspomniał na czacie"
+                         if any(tag in (m.get("content") or "").lower() for m in new)
+                         else (f"Czat Leox: {who(new[0])}" if len(new) == 1
+                               else f"Czat Leox: {len(new)} nowe wiadomości"))
+                body = "\n".join(f"{who(m)}: {m['content']}" for m in new[-5:])
+                self.desktop_notify(title, body)
+            if pend is not None:
+                seen = set(json.loads(self.lib.get_setting("desk_pending", "[]") or "[]"))
+                fresh = [p for p in pend if p["id"] not in seen]
+                if fresh:
+                    self.desktop_notify("Konto czeka na akceptację",
+                                        ", ".join("@" + p["username"] for p in fresh))
+                self.lib.set_setting("desk_pending", json.dumps([p["id"] for p in pend]))
+        self.run_bg(work, done)
+
+    def desktop_notify(self, title, body):
+        import subprocess
+        icon = Path(__file__).with_name("ubuntu") / "leox-desktop.png"
+        try:
+            subprocess.Popen(["notify-send", "-a", "Leox Player", "-i", str(icon), title, body[:500]],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+    def show_shortcuts(self):
+        rows = [("Spacja", "odtwarzanie / pauza"), ("Strzałki w lewo / w prawo", "przewijanie o 10 s"),
+                ("Ctrl + strzałki", "poprzedni / następny utwór"), ("Strzałki w górę / w dół", "głośność"),
+                ("Ctrl + F", "szukaj w bibliotece"), ("Ctrl + Q", "zamknij"),
+                ("Prawy przycisk myszy na utworze", "menu utworu")]
+        self.list_popup("Skróty klawiszowe", [{"text": f"[b]{k}[/b]\n{v}", "markup": True, "h": 70,
+                                               "tap": lambda b: None} for k, v in rows])
+
+
+for _name, _fn in list(vars(DesktopPlus).items()):
     if not _name.startswith("__"):
         setattr(MuzykaApp, _name, _fn)
 
