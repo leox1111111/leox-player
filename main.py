@@ -3412,7 +3412,7 @@ class MuzykaApp(App):
             Clock.schedule_once(self.start_layout, 0.3)
         threading.Thread(target=patch_ytdlp, daemon=True).start()
         Clock.schedule_once(lambda dt: self.online_start(), 1.5)
-        Clock.schedule_once(lambda dt: self.check_update(), 8)
+        Clock.schedule_once(lambda dt: self.update_gate(), 1)
         request_perms()
         Path(self.user_data_dir).mkdir(parents=True, exist_ok=True)
         self.dl_dir = self.pick_download_dir()
@@ -4073,7 +4073,7 @@ class MuzykaApp(App):
         self.in_bg = False
         self.update_on_resume()
         try:
-            if time.time() - float(self.lib.get_setting("aktualizacja_sprawdzona", "0") or 0) > 6 * 3600:
+            if time.time() - float(self.lib.get_setting("aktualizacja_sprawdzona", "0") or 0) > 600:
                 Clock.schedule_once(lambda dt: self.check_update(), 2)
         except ValueError:
             pass
@@ -10585,19 +10585,111 @@ class UpdatePlus:
                 if manual:
                     self.set_status(f"Masz najnowszą wersję ({self.app_version()})")
                 return
-            if not manual and self.auto_update_on():
-                self.download_update(n, install_now=False)
-                return
-            if not manual and self.lib.get_setting("pomin_wersje", "") == str(n):
-                return
-            notes = str(res.get("notes") or "")[:300]
-            self.list_popup(f"Nowa wersja 1.{n}  (masz {self.app_version()})", [
-                {"text": f"[b]Zainstaluj teraz[/b]\n{escape_markup(notes)}", "markup": True,
-                 "h": 110, "tap": lambda b: self.download_update(n, install_now=True),
-                 "bg": list(ACCENT_DIM)},
-                {"text": "Pomiń tę wersję",
-                 "tap": lambda b: self.lib.set_setting("pomin_wersje", str(n))}])
+            self.lib.set_setting("wymagana_wersja", str(n))
+            self.forced_update(n)
         self.run_bg(work, done)
+
+    # ---------- wymuszona aktualizacja: aplikacja zablokowana, dopóki się nie zainstaluje ----------
+    def forced_update(self, n):
+        if getattr(self, "fu_view", None) is not None:
+            if self.fu_n != n:
+                self.fu_n = n
+                self.fu_start()
+            return
+        from kivy.uix.modalview import ModalView
+        self.fu_n = n
+        v = ModalView(auto_dismiss=False, size_hint=(1, 1), background="",
+                      background_color=(0.02, 0.02, 0.05, 1), overlay_color=(0, 0, 0, 1))
+        v.bind(on_request_close=lambda *a: True)        # przycisk "wstecz" nie zamyka
+        box = BoxLayout(orientation="vertical", padding=dp(30), spacing=dp(18))
+        box.add_widget(Widget())
+        box.add_widget(Label(text="[b]AKTUALIZACJA[/b]", markup=True, font_size=sp(26),
+                             color=ACCENT, size_hint_y=None, height=dp(44)))
+        self.fu_label = Label(text="", font_size=sp(16), color=TEXT, halign="center",
+                              size_hint_y=None, height=dp(110))
+        self.fu_label.bind(size=lambda w, sz: setattr(w, "text_size", (sz[0], None)))
+        box.add_widget(self.fu_label)
+        self.fu_bar = Slider(min=0, max=100, value=0, disabled=True,
+                             size_hint_y=None, height=dp(30), cursor_size=(0, 0))
+        box.add_widget(self.fu_bar)
+        self.fu_btn = Button(text="", size_hint=(1, None), height=dp(56), opacity=0,
+                             disabled=True, background_normal="", background_color=ACCENT_DIM,
+                             font_size=sp(16))
+        self.fu_btn.bind(on_release=lambda b: self.fu_action())
+        box.add_widget(self.fu_btn)
+        box.add_widget(Widget())
+        v.add_widget(box)
+        self.fu_view = v
+        v.open()
+        try:
+            if getattr(self, "active", False) and not self.player.paused:
+                self.toggle_play()
+        except Exception:
+            pass
+        self.fu_ev = Clock.schedule_interval(self.fu_poll, 1)
+        self.fu_start()
+
+    def fu_set(self, text, pct=None, button=""):
+        self.fu_label.text = f"Masz wersję {self.app_version()}, nowa to 1.{self.fu_n}.\n" \
+                             f"Nie można korzystać z aplikacji, dopóki się nie zaktualizuje.\n\n{text}"
+        if pct is not None:
+            self.fu_bar.value = pct
+        self.fu_btn.text = button
+        self.fu_btn.opacity = 1 if button else 0
+        self.fu_btn.disabled = not button
+
+    def fu_start(self):
+        self.fu_state = "pobieranie"
+        self.fu_set("Pobieranie aktualizacji...", 0)
+        self.download_update(self.fu_n, install_now=True)
+
+    def fu_action(self):
+        st = getattr(self, "fu_state", "")
+        if st == "zgoda":
+            try:
+                Upd, act = self.updater()
+                Upd.openInstallSettings(act)
+            except Exception:
+                pass
+        elif st == "potwierdz":
+            self.install_update()
+        else:
+            self.fu_start()
+
+    def fu_poll(self, dt):
+        if getattr(self, "fu_state", "") == "zgoda":
+            try:
+                Upd, act = self.updater()
+                if Upd.canInstall(act):
+                    self.fu_start()
+            except Exception:
+                pass
+            return
+        if getattr(self, "fu_state", "") != "instalowanie":
+            return
+        try:
+            Upd, act = self.updater()
+            st = str(Upd.status() or "")
+        except Exception:
+            return
+        if st == "anulowano":
+            self.fu_state = "potwierdz"
+            self.fu_set("Instalacja została anulowana.", 100, "Zainstaluj")
+        elif st.startswith("blad"):
+            self.fu_state = "blad"
+            self.fu_set(f"Instalacja się nie udała ({st}).", 0, "Spróbuj ponownie")
+        elif st == "ok":
+            self.fu_state = "koniec"
+            self.fu_set("Zainstalowano - uruchom aplikację ponownie.", 100)
+            self.fu_exit()
+
+    def fu_exit(self):
+        """Wyrzuca z aplikacji (zamyka ją) - Android sam podmieni wersję."""
+        try:
+            Upd, act = self.updater()
+            act.finishAndRemoveTask()
+        except Exception:
+            pass
 
     def download_update(self, n, install_now):
         try:
@@ -10606,6 +10698,12 @@ class UpdatePlus:
             self.set_status(f"Aktualizacja niedostępna: {e}")
             return
         if not Upd.canInstall(act):
+            if getattr(self, "fu_view", None) is not None:
+                self.fu_state = "zgoda"
+                self.fu_set("Android musi pozwolić Leox Player instalować aktualizacje.\n"
+                            "Włącz \"Zezwalaj z tego źródła\" i wróć do aplikacji.", 0,
+                            "Otwórz ustawienia")
+                return
             self.list_popup("Zezwól na aktualizacje", [
                 {"text": "Android musi pozwolić Leox Player instalować aktualizacje.\n"
                          "Dotknij, włącz \"Zezwalaj z tego źródła\" i wróć do aplikacji.",
@@ -10639,14 +10737,16 @@ class UpdatePlus:
                         got += len(chunk)
                         if install_now and total:
                             pct = got * 100 // total
-                            Clock.schedule_once(lambda dt, p=pct: self.set_status(
-                                f"Pobieranie aktualizacji: {p}%"))
+                            Clock.schedule_once(lambda dt, p=pct: self.dl_progress(p))
                 tmp.replace(dest)
             return str(dest)
 
         def done(res):
             if isinstance(res, Exception):
-                if install_now:
+                if getattr(self, "fu_view", None) is not None:
+                    self.fu_state = "blad"
+                    self.fu_set(f"Nie udało się pobrać: {pl_error(res)}", 0, "Spróbuj ponownie")
+                elif install_now:
                     self.set_status(f"Nie udało się pobrać aktualizacji: {pl_error(res)}")
                 return
             self.update_ready = (n, res)
@@ -10658,6 +10758,12 @@ class UpdatePlus:
         if install_now:
             self.set_status("Pobieranie aktualizacji...")
         self.run_bg(work, done)
+
+    def dl_progress(self, p):
+        if getattr(self, "fu_view", None) is not None:
+            self.fu_set(f"Pobieranie aktualizacji: {p}%", p)
+        else:
+            self.set_status(f"Pobieranie aktualizacji: {p}%")
 
     def install_update(self):
         ready = getattr(self, "update_ready", None)
@@ -10678,10 +10784,25 @@ class UpdatePlus:
                 except Exception:
                     pass
         self.set_status(f"Instalowanie wersji 1.{ready[0]}... aplikacja uruchomi się od nowa")
+        if getattr(self, "fu_view", None) is not None:
+            self.fu_state = "instalowanie"
+            self.fu_set("Instalowanie... aplikacja zaraz się zamknie.", 100)
         threading.Thread(target=go, daemon=True).start()
+
+    def update_gate(self):
+        """Start: jeśli wiadomo, że jest nowsza wersja - od razu blokada; potem sprawdzenie."""
+        try:
+            n = int(self.lib.get_setting("wymagana_wersja", "0") or 0)
+        except ValueError:
+            n = 0
+        if getattr(self, "apk_build", False) and APP_BUILD and n > APP_BUILD:
+            self.forced_update(n)
+        self.check_update()
 
     def update_on_pause(self):
         """Wyjście z aplikacji: gotowa aktualizacja instaluje się sama, jeśli nic nie gra."""
+        if getattr(self, "fu_view", None) is not None:
+            return
         if getattr(self, "update_ready", None) and self.auto_update_on() and not self.is_playing():
             self.install_update()
 
