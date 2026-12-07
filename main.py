@@ -3421,7 +3421,8 @@ class MuzykaApp(App):
         if MUSIC_DIR not in self.dl_dir.parents:
             dirs.append(self.dl_dir)
         self.lib = Library(Path(self.user_data_dir) / "library.db", dirs)
-        if IS_DESKTOP and not self.lib.get_setting("motyw", ""):    # pierwszy start na komputerze
+        if not self.lib.get_setting("neon_start", ""):     # jednorazowo: nowy motyw Neon City wszędzie
+            self.lib.set_setting("neon_start", "1")
             self.lib.set_setting("motyw", "Neon City")
             self.lib.set_setting("efekt", "Neon")
         setup_font(Path(self.user_data_dir) / "fonts",
