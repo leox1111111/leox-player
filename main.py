@@ -4465,15 +4465,16 @@ class MuzykaApp(App):
             with yt_dlp.YoutubeDL({"quiet": True, "logger": QUIET, "no_warnings": True,
                                    "extract_flat": "in_playlist"}) as ydl:
                 info = ydl.extract_info(url, download=False)
-            return [self.entry(e) for e in info.get("entries") or []]
+            return (info.get("title") or "Playlista YouTube",
+                    [self.entry(e) for e in info.get("entries") or [] if e])
 
         def done(res):
             if isinstance(res, Exception):
                 self.show_error(res)
                 return
-            for v in res:
-                self.download(v["url"], title=v["title"], quiet=True)
-            self.set_status(f"Dodano do pobierania: {len(res)}")
+            title, vids = res
+            self.set_status(f"{title}: {len(vids)} utworów - zaznacz, co pobrać")
+            self.yt_pick_popup(title, vids, select_all=True, playlist_name=title)
         self.run_bg(work, done)
 
     def dl_worker(self):
@@ -4764,8 +4765,8 @@ class MuzykaApp(App):
             footer = [] if saved else [
                 ("Zapisz kanał", lambda b: (self.lib.save_channel(url, name),
                                             self.set_status(f"Zapisano: {name}")))]
-            self.set_status(f"{name}: {len(vids)} filmów - dotknij, aby pobrać")
-            self.list_popup(name, [self.video_row(v, False) for v in vids], footer)
+            self.set_status(f"{name}: {len(vids)} filmów - zaznacz, co pobrać")
+            self.yt_pick_popup(name, vids, footer, playlist_name=name)
         self.run_bg(work, done)
 
     def show_channels(self):
@@ -7642,7 +7643,8 @@ class MuzykaApp(App):
 # =====================================================================
 from kivy.uix.modalview import ModalView
 
-YT_CATS = ("Dla Ciebie", "Subskrypcje", "Na czasie", "Muzyka", "Gry", "Śmieszne", "Pobrane")
+YT_CATS = ("Dla Ciebie", "Z pobranych", "Subskrypcje", "Na czasie", "Muzyka", "Gry", "Śmieszne",
+           "Pobrane")
 YT_TOPICS = {"Muzyka": ("muzyka",), "Gry": ("gry",), "Śmieszne": ("śmieszne",),
              "Na czasie": ("muzyka", "gry", "śmieszne", "nowość")}
 YT_WEEK_TOP = "&sp=CAMSBAgDEAE%3D"      # filtr YouTube: z tego tygodnia, od najczęściej oglądanych
@@ -7775,6 +7777,183 @@ class YTPlus:
                      if v["id"] not in have]
         return vids
 
+    # --- wybór wielu filmów (kanał, playlista YouTube)
+    def yt_pick_popup(self, title, vids, footer=(), select_all=False, playlist_name=""):
+        """Lista z zaznaczaniem: pobierz zaznaczone, słuchaj ich albo dodaj do playlisty."""
+        vids = [v for v in vids if v.get("id")]
+        have = {i for _t, i, _a in self.downloaded_ids()}
+        sel = {v["id"] for v in vids} if select_all else set()
+        box = BoxLayout(orientation="vertical", spacing=dp(4))
+        info = Label(text="", color=MUTED, font_size="13sp", size_hint_y=None, height=dp(24))
+        box.add_widget(info)
+        tools = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(2))
+        box.add_widget(tools)
+        grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(2))
+        grid.bind(minimum_height=grid.setter("height"))
+        sv = ScrollView(bar_color=ACCENT_DIM)
+        sv.add_widget(grid)
+        box.add_widget(sv)
+        bar = BoxLayout(size_hint_y=None, height=dp(56), spacing=dp(2))
+        box.add_widget(bar)
+        pop = RoundPopup(title=title, content=box, size_hint=(1, 1))
+        toggles = {}
+
+        def chosen():
+            return [v for v in vids if v["id"] in sel]
+
+        def update_info():
+            info.text = f"Zaznaczone: {len(sel)} z {len(vids)}" + (
+                f"   (masz już: {len(have & {v['id'] for v in vids})})" if have else "")
+
+        def label(v):
+            mark = "[x]" if v["id"] in sel else "[  ]"
+            own = "   (masz)" if v["id"] in have else ""
+            return f"{mark}  {v['title']}\n      {v['channel']}  {fmt(v['dur']) if v['dur'] else ''}{own}"
+
+        def flip(v, b):
+            sel.symmetric_difference_update({v["id"]})
+            b.text = label(v)
+            b.bg = list(ACCENT_DIM if v["id"] in sel else CARD)
+            update_info()
+
+        def set_all(on):
+            sel.clear()
+            if on:
+                sel.update(v["id"] for v in vids)
+            for v in vids:
+                b = toggles.get(v["id"])
+                if b is not None:
+                    b.text = label(v)
+                    b.bg = list(ACCENT_DIM if on else CARD)
+            update_info()
+
+        def add_rows(i=0):                      # partiami - długie kanały bez zacięć
+            for v in vids[i:i + 8]:
+                b = RoundButton(text=label(v), halign="left", valign="middle", size_hint_y=None,
+                                height=dp(64), font_size="14sp", max_lines=2,
+                                bg=list(ACCENT_DIM if v["id"] in sel else CARD))
+                b.bind(size=lambda w, sz: setattr(w, "text_size", (sz[0] - dp(28), sz[1])))
+                b.bind(on_release=lambda w, v=v: flip(v, w))
+                toggles[v["id"]] = b
+                grid.add_widget(b)
+            if i + 8 < len(vids) and pop.parent is not None:
+                Clock.schedule_once(lambda dt: add_rows(i + 8), 0)
+
+        def need(fn):
+            def go(*_):
+                if not sel:
+                    self.set_status("Najpierw zaznacz utwory")
+                    return
+                pop.dismiss()
+                fn(chosen())
+            return go
+
+        for text, fn in (("Wszystko", lambda *_: set_all(True)), ("Nic", lambda *_: set_all(False)),
+                         ("Bez pobranych", lambda *_: (set_all(True), [
+                             flip(v, toggles[v["id"]]) for v in vids
+                             if v["id"] in have and v["id"] in toggles]))):
+            b = RoundButton(text=text, font_size="13sp", bg=list(CARD_HI))
+            b.bind(on_release=fn)
+            tools.add_widget(b)
+        actions = [("Pobierz", need(self.yt_download_many)),
+                   ("Słuchaj", need(self.yt_listen_many)),
+                   ("Do playlisty", need(lambda vs: self.yt_to_playlist(vs, playlist_name)))]
+        for text, fn in list(actions) + [(t, (lambda f: lambda *_: (pop.dismiss(), f(None)))(f))
+                                          for t, f in footer] + [("Zamknij", lambda *_: pop.dismiss())]:
+            b = RoundButton(text=text, font_size="13sp",
+                            bg=list(ACCENT_DIM if text in ("Pobierz", "Do playlisty") else CARD_HI))
+            b.bind(on_release=fn)
+            bar.add_widget(b)
+        update_info()
+        pop.open()
+        add_rows()
+
+    def yt_download_many(self, vids):
+        have = {i for _t, i, _a in self.downloaded_ids()}
+        todo = [v for v in vids if v["id"] not in have]
+        for v in todo:
+            self.download(v["url"], title=v["title"], quiet=True)
+        self.set_status(f"Pobieranie: {len(todo)}" + (f" (pominięto już pobrane: {len(vids) - len(todo)})"
+                                                     if len(todo) < len(vids) else ""))
+
+    def yt_listen_many(self, vids):
+        q = [(v["url"], v["title"], v["channel"], "YouTube", v["dur"]) for v in vids]
+        if q:
+            self.queue, self.qi = q, 0
+            self.play_current()
+
+    def yt_to_playlist(self, vids, suggested=""):
+        """Zaznaczone do playlisty (istniejącej albo nowej); brakujące pobiera i dopisuje."""
+        def into(name):
+            name = name.strip()
+            if not name:
+                return
+            if name in self.SPECIAL:
+                name += " (YouTube)"
+            index = {}
+            for r in self.lib.tracks():
+                m = YT_ID_RE.search(Path(r[0]).name)
+                if m:
+                    index.setdefault(m.group(1), r[0])
+            pid = next((i for i, n in self.lib.playlists() if n == name), None)
+            inside = {r[0] for r in self.lib.playlist_tracks(pid)} if pid is not None else set()
+            now, later = 0, []
+            for v in vids:
+                p = index.get(v["id"])
+                if p:
+                    if p not in inside:
+                        self.lib.add_to_playlist(name, p)
+                        inside.add(p)
+                        now += 1
+                else:
+                    later.append((v["id"], v["title"]))
+            self.m3u_fetch_missing(name, later)
+            self.set_status(f"Playlista \"{name}\": dodano {now}"
+                            + (f", pobieranie {len(later)} (dopiszą się po pobraniu)" if later else ""))
+            self.refresh()
+        rows = [{"text": f"[b]Nowa playlista[/b]\n{escape_markup(suggested) if suggested else 'podasz nazwę'}",
+                 "markup": True, "h": 76, "bg": list(ACCENT_DIM),
+                 "tap": lambda b: self.ask(f"Nazwa nowej playlisty (np. {suggested or 'Moja'})",
+                                           into)}]
+        rows += [{"text": n, "tap": lambda b, n=n: into(n)} for _i, n in self.lib.playlists()]
+        self.list_popup(f"Dodaj {len(vids)} do playlisty", rows)
+
+    def downloaded_ids(self):
+        """Identyfikatory YouTube pobranej muzyki (z nazw plików), od najnowszych."""
+        out = []
+        for r in self.lib.tracks():
+            m = YT_ID_RE.search(Path(r[0]).name)
+            if m:
+                try:
+                    mt = os.path.getmtime(r[0])
+                except OSError:
+                    mt = 0
+                out.append((mt, m.group(1), r[2] or ""))
+        out.sort(reverse=True)
+        return out
+
+    def yt_from_downloads(self, page, ctx):
+        """Propozycje na podstawie pobranej muzyki: miksy YouTube do losowych pobranych
+        utworów + najczęstsi wykonawcy; bez tego, co już masz."""
+        if "dl_seeds" not in ctx:
+            items = self.downloaded_ids()
+            have = {i for _t, i, _a in items}
+            recent = items[:30]
+            ctx["dl_seeds"] = [i for _t, i, _a in random.sample(recent, min(4, len(recent)))]
+            arts = Counter(a for _t, _i, a in items if a and a != "?")
+            ctx["dl_artists"] = [a for a, _n in arts.most_common(6)]
+            random.shuffle(ctx["dl_artists"])
+            ctx["dl_have"] = have
+        if not ctx["dl_seeds"]:
+            return []
+        jobs = [lambda i=i: [self.entry(e) for e in yt_flat(
+            f"https://www.youtube.com/watch?v={i}&list=RD{i}", page * 8 + 2, page * 8 + 9)]
+            for i in ctx["dl_seeds"]]
+        jobs += [lambda a=a: [self.entry(e) for e in yt_flat(
+            f"ytsearch{(page + 1) * 6}:{a}", page * 6 + 1, (page + 1) * 6)]
+            for a in ctx["dl_artists"][:2]]
+        return [v for v in yt_round_robin(yt_run_jobs(jobs)) if v["id"] not in ctx["dl_have"]]
+
     def yt_page(self, query, cat, page, ctx):
         """Jedna strona wyników: wyszukiwanie albo wybrana kategoria."""
         if query:
@@ -7783,6 +7962,8 @@ class YTPlus:
                                                    page * n + 1, (page + 1) * n)]
         if cat == "Pobrane":
             return self.local_videos() if page == 0 else []
+        if cat == "Z pobranych":
+            return self.yt_from_downloads(page, ctx)
         if cat == "Subskrypcje":
             return yt_round_robin(yt_run_jobs([
                 lambda u=u, n=n: self.channel_videos(u, n, "/videos", page * 4 + 1, page * 4 + 4)
@@ -7871,6 +8052,7 @@ class YTPlus:
               "ev": None, "sev": None, "skip": False, "open": True, "shown": set(),
               "ctx": {}, "sug": [], "more": None, "count": 0}
         empty = {"Subskrypcje": "Brak zapisanych kanałów. Otwórz film, dotknij Kanał i Zapisz kanał.",
+                 "Z pobranych": "Najpierw pobierz kilka utworów z YouTube - propozycje powstają z nich.",
                  "Pobrane": "Brak pobranych filmów. Dotknij Pobierz przy filmie."}
 
         def cancel_timers():
@@ -7947,12 +8129,19 @@ class YTPlus:
                     info.text = (("Brak wyników" if q else empty.get(cat, "Brak filmów"))
                                  if reset else "To już wszystko")
                     return
-                for n, v in enumerate(vids):
-                    grid.add_widget(self.yt_card(v, n if reset else 99))
                 st["count"] += len(vids)
-                if cat != "Pobrane" or q:
-                    if st["count"] < 160:
+                want_more = (cat != "Pobrane" or q) and st["count"] < 160
+
+                def add_batch(i=0):             # po 3 karty na klatkę - bez zacięcia ekranu
+                    if tok != st["token"] or not st["open"]:
+                        return
+                    for n in range(i, min(i + 3, len(vids))):
+                        grid.add_widget(self.yt_card(vids[n], n if reset else 99))
+                    if i + 3 < len(vids):
+                        Clock.schedule_once(lambda dt: add_batch(i + 3), 0)
+                    elif want_more:
                         more_button()
+                add_batch()
                 if reset:
                     sv.scroll_y = 1
                 else:                           # lista urosła - zostajemy w tym samym miejscu
@@ -10674,20 +10863,31 @@ class DesktopPlus:
     def desktop_mouse(self, _win, pos):
         self._hover_pos = pos
         if self._hover_ev is None:
-            self._hover_ev = Clock.schedule_once(self.desktop_hover_check, 1 / 30)
+            self._hover_ev = Clock.schedule_once(self.desktop_hover_check, 1 / 15)
 
     def desktop_hover_check(self, _dt):
         self._hover_ev = None
         pos = self._hover_pos
         found = None
         if pos is not None:
+            def hit(w):                         # schodzimy tylko w gałęzie pod kursorem
+                for c in w.children:
+                    try:
+                        if not c.collide_point(*c.to_widget(*pos)):
+                            continue
+                    except Exception:
+                        continue
+                    if isinstance(c, Springy) and not getattr(c, "disabled", False):
+                        return c
+                    r = hit(c)
+                    if r is not None:
+                        return r
+                return None
             for top in list(Window.children):    # najwyżej leżące okno pierwsze
-                if top is getattr(self, "scanlines", None) or top is getattr(self, "fx_front", None):
+                if top is getattr(self, "scanlines", None) or top is getattr(self, "fx_front", None) \
+                        or top is getattr(self, "fx_back", None) or top is getattr(self, "wallpaper", None):
                     continue
-                for w in top.walk(restrict=True):
-                    if isinstance(w, Springy) and not getattr(w, "disabled", False) \
-                            and w.collide_point(*w.to_widget(*pos)):
-                        found = w
+                found = hit(top)
                 if found is not None or isinstance(top, ModalView):
                     break
         if found is not self._hover_w:
