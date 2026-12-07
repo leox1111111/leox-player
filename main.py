@@ -5579,7 +5579,9 @@ class MuzykaApp(App):
             ("Społeczność: czat, wspólna muzyka, profil" + (" (ADMIN)" if self.is_admin() else ""),
              lambda b: self.show_online()),
         ] + ([(f"Układ okna: {dict(self.LAYOUTS).get(self.layout_mode(), 'automatyczny')}"
-               "  (zmień: automatyczny / pionowy / poziomy)", lambda b: self.cycle_layout())]
+               "  (zmień: automatyczny / pionowy / poziomy)", lambda b: self.cycle_layout()),
+              ("Okno na starcie: " + ("zmaksymalizowane" if self.lib.get_setting("okno_max", "1") == "1"
+                                      else "zwykłe"), lambda b: self.toggle_maximized())]
              if IS_DESKTOP else []) + ([] if IS_DESKTOP else [
             (f"Sprawdź aktualizacje (masz {self.app_version()})", lambda b: self.check_update(True)),
             (f"Automatyczne aktualizacje: {'wł.' if self.auto_update_on() else 'wył.'}",
@@ -10518,9 +10520,27 @@ class LandscapePlus:
     LAYOUTS = (("auto", "automatyczny"), ("pion", "pionowy"), ("poziom", "poziomy"))
 
     def start_layout(self, *_):
-        if self.layout_mode() == "poziom":
+        if self.start_maximized():
+            Window.maximize()                   # pełne okno na start (układ poziomy sam się włączy)
+        elif self.layout_mode() == "poziom":
             self.resize_for_layout("poziom")
-        self.apply_orientation()
+        Clock.schedule_once(self.apply_orientation, 0.3)
+
+    def start_maximized(self):
+        return self.lib.get_setting("okno_max", "1") == "1" and self.layout_mode() != "pion"
+
+    def toggle_maximized(self):
+        on = self.lib.get_setting("okno_max", "1") != "1"
+        self.lib.set_setting("okno_max", "1" if on else "0")
+        if on:
+            if self.layout_mode() == "pion":
+                self.lib.set_setting("uklad", "auto")
+            Window.maximize()
+        else:
+            Window.restore()
+            self.resize_for_layout("pion" if self.layout_mode() != "poziom" else "poziom")
+        Clock.schedule_once(self.apply_orientation, 0.3)
+        self.set_status("Okno na starcie: " + ("zmaksymalizowane" if on else "zwykłe"))
 
     def layout_mode(self):
         return self.lib.get_setting("uklad", "auto")
@@ -10550,6 +10570,10 @@ class LandscapePlus:
             w = max(420, int(h * 0.6))
         else:
             return
+        try:
+            Window.restore()                    # z pełnego okna do zwykłego
+        except Exception:
+            pass
         Window.size = (w, h)
         try:
             Window.left, Window.top = max(0, (sw - w) // 2), max(30, (sh - h) // 2)
