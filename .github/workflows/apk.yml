@@ -27,6 +27,17 @@ jobs:
           sudo apt-get install -y zip unzip autoconf automake libtool libtool-bin pkg-config \
             zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev build-essential lld
           pip install buildozer "cython<3.1" setuptools
+          # buildozer bierze najnowsze build-tools, także testowe (rc), które się nie instalują
+          python - <<'PATCH'
+          import buildozer.targets.android as m, pathlib
+          p = pathlib.Path(m.__file__)
+          s = p.read_text()
+          old = "            build_tools_versions.append(parse(version))"
+          new = "            if not parse(version).is_prerelease:\n                build_tools_versions.append(parse(version))"
+          if old in s and new not in s:
+              p.write_text(s.replace(old, new))
+              print("buildozer: pomijam build-tools rc")
+          PATCH
       - name: Konfiguracja
         run: |
           echo 'android:usesCleartextTraffic="true"' > manifest_extra.xml
