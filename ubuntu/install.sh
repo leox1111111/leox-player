@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Leox Player na Ubuntu - instalacja (uruchom zwykłym użytkownikiem, nie jako root).
+# Lighting Star na Ubuntu - instalacja (uruchom zwykłym użytkownikiem, nie jako root).
 # Użycie: bash install.sh
 # Co robi:
 #  - instaluje mpv (odtwarzacz), zenity (okno wyboru pliku), git i Pythona (apt, raz)
 #  - pobiera aplikację z GitHuba do ~/.local/share/leox-player/app
 #  - tworzy osobne środowisko Pythona z Kivy, yt-dlp, mutagen, certifi, qrcode
-#  - dodaje skrót "Leox Player" w menu aplikacji i polecenie leox-player
+#  - dodaje skrót "Lighting Star" w menu aplikacji i polecenie leox-player
 #  - każde uruchomienie najpierw pobiera najnowszą wersję z GitHuba (automatyczna aktualizacja)
 set -euo pipefail
 
@@ -42,7 +42,7 @@ echo "== Python (może potrwać kilka minut)"
 echo "== Polecenie leox-player"
 cat > "$BIN/leox-player" <<EOF
 #!/usr/bin/env bash
-# Leox Player - start z automatyczną aktualizacją z GitHuba
+# Lighting Star - start z automatyczną aktualizacją z GitHuba
 APP="$APP"
 VENV="$VENV"
 timeout 15 git -C "\$APP" pull -q --ff-only >/dev/null 2>&1 || true
@@ -60,7 +60,7 @@ echo "== Skrót w menu"
 cat > "$HOME/.local/share/applications/leox-player.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Leox Player
+Name=Lighting Star
 Comment=Muzyka, YouTube, radio i czat
 Exec=$BIN/leox-player
 Icon=$APP/ubuntu/leox-desktop.png
@@ -72,6 +72,6 @@ EOF
 update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
 
 echo
-echo "Gotowe. Uruchom: Leox Player w menu aplikacji albo polecenie: leox-player"
+echo "Gotowe. Uruchom: Lighting Star w menu aplikacji albo polecenie: leox-player"
 echo "Odinstalowanie: bash $APP/ubuntu/uninstall.sh"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "(Jeśli polecenie nie działa, wyloguj się i zaloguj ponownie.)";; esac

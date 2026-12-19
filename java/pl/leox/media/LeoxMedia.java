@@ -304,7 +304,7 @@ public class LeoxMedia {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(ctx, CH_IDLE) : new Notification.Builder(ctx);
         b.setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setContentTitle("Leox Player")
+                .setContentTitle("Lighting Star")
                 .setContentText(text)
                 .setShowWhen(false)
                 .setOngoing(true);

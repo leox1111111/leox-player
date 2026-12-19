@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Leox Player na Ubuntu - odinstalowanie (muzyka w ~/Music zostaje).
+# Lighting Star na Ubuntu - odinstalowanie (muzyka w ~/Music zostaje).
 # Użycie: bash uninstall.sh            - usuwa program, zostawia konto, playlisty i ustawienia
 #         bash uninstall.sh --wszystko - usuwa też dane aplikacji (~/.config/muzyka)
 set -u

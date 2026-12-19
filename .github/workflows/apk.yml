@@ -43,7 +43,7 @@ jobs:
           echo 'android:usesCleartextTraffic="true"' > manifest_extra.xml
           cat > buildozer.spec <<'SPEC'
           [app]
-          title = Leox Player
+          title = Lighting Star
           package.name = leoxplayer
           package.domain = pl.leox
           source.dir = .
@@ -88,7 +88,7 @@ jobs:
           cp bin/*.apk LeoxPlayer.apk
           NOTES="$(git log -1 --pretty=%s)"
           python3 -c "import json,sys; json.dump({'build': int(sys.argv[1]), 'version': '1.' + sys.argv[1], 'notes': sys.argv[2]}, open('version.json', 'w'), ensure_ascii=False)" "$N" "$NOTES"
-          gh release create "v1.$N" LeoxPlayer.apk version.json --title "Leox Player 1.$N" --notes "$NOTES" --latest
+          gh release create "v1.$N" LeoxPlayer.apk version.json --title "Lighting Star 1.$N" --notes "$NOTES" --latest
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,4 +1,4 @@
-"""Leox Player - odtwarzacz muzyki i YouTube na Androida (Kivy, Pydroid 3)."""
+"""Lighting Star - odtwarzacz muzyki i YouTube na Androida (Kivy, Pydroid 3)."""
 import bisect
 import colorsys
 import math
@@ -614,7 +614,7 @@ class WakeLock:
 
 PARTY_HTML = """<!doctype html><html lang="pl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Leox Player - impreza</title>
+<title>Lighting Star - impreza</title>
 <style>
 body{margin:0;font-family:sans-serif;background:%BG%;color:#fff}
 header{padding:16px;background:%CARD%}
@@ -631,7 +631,7 @@ button{border:0;border-radius:12px;padding:10px 14px;background:%CARD%;color:#ff
 .item small{color:%MUTED%}
 .item button{background:%ACCENT%;color:%BG%}
 </style></head><body>
-<header><h1>Leox Player</h1><div id="now">...</div></header>
+<header><h1>Lighting Star</h1><div id="now">...</div></header>
 <main>
 <input id="q" placeholder="Szukaj utworu...">
 <div class="tabs"><button id="t1" class="on">Muzyka gospodarza</button><button id="t2">YouTube</button></div>
@@ -696,14 +696,14 @@ small{color:%MUTED%}a{color:%ACCENT%}
 #bar{position:sticky;bottom:0;background:%CARD%;padding:12px 20px}audio{width:100%}
 </style>"""
 
-WEB_HOME = """<!doctype html><html lang="pl"><head>%STYLE%<title>Leox Player</title></head><body>
-<header><h1>Leox Player</h1></header><main>
+WEB_HOME = """<!doctype html><html lang="pl"><head>%STYLE%<title>Lighting Star</title></head><body>
+<header><h1>Lighting Star</h1></header><main>
 <p><a href="/biblioteka">Biblioteka</a> - słuchaj muzyki z telefonu na tym komputerze.</p>
 <p><a href="/odbiornik">Odbiornik</a> - telefon wysyła muzykę, a ten komputer ją gra.</p>
 </main></body></html>"""
 
-WEB_LIBRARY = """<!doctype html><html lang="pl"><head>%STYLE%<title>Leox Player - biblioteka</title></head><body>
-<header><h1>Leox Player - biblioteka</h1></header><main>
+WEB_LIBRARY = """<!doctype html><html lang="pl"><head>%STYLE%<title>Lighting Star - biblioteka</title></head><body>
+<header><h1>Lighting Star - biblioteka</h1></header><main>
 <input id="q" placeholder="Szukaj w bibliotece telefonu..."><div id="list"></div></main>
 <div id="bar"><b id="now">Wybierz utwór</b><audio id="au" controls></audio></div>
 <script>
@@ -719,8 +719,8 @@ $('au').onended=()=>play(cur+1);
 $('q').oninput=()=>{clearTimeout(timer);timer=setTimeout(load,400);};load();
 </script></body></html>"""
 
-WEB_RECEIVER = """<!doctype html><html lang="pl"><head>%STYLE%<title>Leox Player - odbiornik</title></head><body>
-<header><h1>Leox Player - odbiornik</h1></header><main style="text-align:center">
+WEB_RECEIVER = """<!doctype html><html lang="pl"><head>%STYLE%<title>Lighting Star - odbiornik</title></head><body>
+<header><h1>Lighting Star - odbiornik</h1></header><main style="text-align:center">
 <div id="start"><p>Kliknij, aby ten komputer grał muzykę wysyłaną z telefonu.</p>
 <button id="go">Połącz z telefonem</button></div>
 <div id="box" hidden><img id="cov" style="max-width:320px;width:70%;border-radius:18px;margin-top:10px" alt="">
@@ -1158,7 +1158,7 @@ def share_text(text, subject):
     it.putExtra(Intent.EXTRA_SUBJECT, cast("java.lang.CharSequence", autoclass("java.lang.String")(subject)))
     it.putExtra(Intent.EXTRA_TEXT, cast("java.lang.CharSequence", autoclass("java.lang.String")(text)))
     chooser = Intent.createChooser(it, cast("java.lang.CharSequence",
-                                            autoclass("java.lang.String")("Zapisz kopię Leox Player")))
+                                            autoclass("java.lang.String")("Zapisz kopię Lighting Star")))
     chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     android_context().startActivity(chooser)
 
@@ -2046,7 +2046,7 @@ def make_player():
         try:
             return MpvPlayer()
         except Exception as e:
-            print("Leox Player: mpv niedostępny -", e)
+            print("Lighting Star: mpv niedostępny -", e)
     return Player()
 
 
@@ -2802,6 +2802,194 @@ class MsgLabel(Label):
     pass
 
 
+# =====================================================================
+#  LIGHTING STAR - INTRO PRZY STARCIE
+#  Piorun z góry, błysk, gwiazda rysuje się neonową linią, napis
+#  składa się litera po literze. Dotknięcie pomija intro.
+# =====================================================================
+class StarIntro(FloatLayout):
+    NAME = "LIGHTING STAR"
+    BOLT_COL = (0.55, 0.92, 1.0)
+
+    def __init__(self, fast=False, **kw):
+        super().__init__(**kw)
+        self.t, self.fast, self.done = 0.0, fast, False
+        self.length = 1.4 if fast else 3.2
+        self.rnd = random.Random()
+        self.bolt = []
+        with self.canvas.before:
+            Color(0.015, 0.015, 0.035, 1)
+            self.bg = Rectangle(texture=white_tex())
+        self.g = InstructionGroup()
+        self.canvas.add(self.g)
+        self.title = Label(text="", markup=True, font_size=sp(40), bold=True, color=ACCENT,
+                           size_hint=(1, None), height=dp(60), halign="center",
+                           pos_hint={"center_x": 0.5, "center_y": 0.3})
+        self.sub = Label(text="muzyka  /  youtube  /  radio", font_size=sp(15),
+                         color=(0.75, 0.85, 1, 1), opacity=0, size_hint=(1, None), height=dp(30),
+                         pos_hint={"center_x": 0.5, "center_y": 0.235})
+        self.add_widget(self.title)
+        self.add_widget(self.sub)
+        self.fx = FxFront(border=False)
+        self.add_widget(self.fx)
+        self.bind(pos=self._bg, size=self._bg)
+
+    def _bg(self, *_):
+        self.bg.pos, self.bg.size = self.pos, self.size
+
+    def start(self):
+        self.size = Window.size
+        self.ev = Clock.schedule_interval(self.tick, 1 / 60)
+        self.tick(0)
+
+    def on_touch_down(self, touch):
+        if self.t > 0.3:
+            self.finish()
+        return True                     # nic pod spodem nie reaguje w trakcie intro
+
+    def on_touch_move(self, touch):
+        return True
+
+    def on_touch_up(self, touch):
+        return True
+
+    # --- geometria
+    def star_pts(self, cx, cy, r):
+        pts = []
+        for i in range(10):
+            a = math.pi / 2 + i * math.pi / 5
+            rr = r if i % 2 == 0 else r * 0.42
+            pts.append((cx + rr * math.cos(a), cy + rr * math.sin(a)))
+        return pts
+
+    def make_bolt(self, x0, y0, x1, y1):
+        pts, n = [(x0, y0)], 9
+        for i in range(1, n):
+            f = i / n
+            pts.append((x0 + (x1 - x0) * f + self.rnd.uniform(-1, 1) * dp(34),
+                        y0 + (y1 - y0) * f))
+        pts.append((x1, y1))
+        return pts
+
+    @staticmethod
+    def partial(pts, frac, closed=False):
+        """Pierwsze frac (0..1) długości łamanej."""
+        seq = pts + [pts[0]] if closed else pts
+        segs = [math.dist(seq[i], seq[i + 1]) for i in range(len(seq) - 1)]
+        left = sum(segs) * max(0.0, min(1.0, frac))
+        out = [seq[0]]
+        for i, L in enumerate(segs):
+            if left >= L:
+                out.append(seq[i + 1])
+                left -= L
+            else:
+                a, b = seq[i], seq[i + 1]
+                k = left / L if L else 0
+                out.append((a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k))
+                break
+        return [c for p in out for c in p]
+
+    def glow_line(self, flat, col, width, alpha=1.0, close=False):
+        if len(flat) < 4:
+            return
+        for w, a in ((width * 5, 0.07), (width * 2.6, 0.18), (width, 1.0)):
+            self.g.add(Color(col[0], col[1], col[2], a * alpha))
+            self.g.add(Line(points=flat, width=w, close=close, joint="round", cap="round"))
+
+    # --- klatka
+    def tick(self, dt):
+        if self.done:
+            return
+        if Window.children and Window.children[0] is not self:     # zawsze na wierzchu
+            Window.remove_widget(self)
+            Window.add_widget(self)
+        self.size = Window.size
+        sp_ = (3.2 / self.length)
+        self.t += dt * sp_
+        t = self.t
+        W, H = self.width, self.height
+        cx, cy = W / 2, H * 0.58
+        r = min(W, H) * 0.2
+        acc = tuple(ACCENT[:3])
+        self.g.clear()
+
+        # piorun: 0 - 0.45 s
+        if not self.bolt:
+            self.bolt = self.make_bolt(cx + dp(40), H + dp(10), cx, cy + r * 0.2)
+        if t < 0.75:
+            if 0.4 < t < 0.75 and int(t * 30) % 3 == 0:
+                self.bolt = self.make_bolt(cx + dp(40), H + dp(10), cx, cy + r * 0.2)
+            fade = 1.0 if t < 0.45 else max(0.0, 1 - (t - 0.45) / 0.3)
+            self.glow_line(self.partial(self.bolt, t / 0.3), self.BOLT_COL, dp(2.2), fade)
+
+        # błysk po uderzeniu
+        if 0.3 <= t < 0.9:
+            a = (1 - (t - 0.3) / 0.6) ** 2 * 0.75
+            self.g.add(Color(0.85, 0.95, 1, a))
+            self.g.add(Rectangle(pos=(0, 0), size=(W, H)))
+        if t >= 0.32 and not getattr(self, "boomed", False):
+            self.boomed = True
+            self.fx.burst(cx, cy, n=70, power=1.3, sparkle=True)
+            self.fx.ring(cx, cy)
+
+        # gwiazda: kontur 0.35 - 1.25, wypełnienie i pulsowanie potem
+        if t >= 0.35:
+            k = min(1.0, (t - 1.25) / 0.35) if t > 1.25 else 0.0
+            pulse = 1 + 0.04 * math.sin(t * 5) * k
+            rot = math.radians(6 * math.sin(t * 1.3)) * k
+            pts = []
+            for (x, y) in self.star_pts(0, 0, r * pulse):
+                pts.append((cx + x * math.cos(rot) - y * math.sin(rot),
+                            cy + x * math.sin(rot) + y * math.cos(rot)))
+            if k > 0:
+                verts, idx = [cx, cy, 0, 0], [0]
+                for i, (x, y) in enumerate(pts + [pts[0]]):
+                    verts += [x, y, 0, 0]
+                    idx.append(i + 1)
+                self.g.add(Color(acc[0], acc[1], acc[2], 0.22 * k))
+                self.g.add(Mesh(vertices=verts, indices=idx, mode="triangle_fan"))
+                # wewnętrzna mniejsza gwiazda
+                inner = self.star_pts(cx, cy, r * 0.5 * pulse)
+                self.glow_line([c for p in inner for c in p], self.BOLT_COL, dp(1.2), 0.8 * k, True)
+            frac = min(1.0, (t - 0.35) / 0.9)
+            self.glow_line(self.partial(pts, frac, closed=True), acc, dp(2.6), 1.0, frac >= 1.0)
+            # iskra na czubku rysowanej linii
+            if frac < 1.0:
+                tip = self.partial(pts, frac, closed=True)[-2:]
+                self.g.add(Color(1, 1, 1, 0.95))
+                self.g.add(Ellipse(pos=(tip[0] - dp(5), tip[1] - dp(5)), size=(dp(10), dp(10))))
+
+        # napis litera po literze z "glitchem": 1.0 - 1.9 s
+        if t >= 1.0:
+            shown = int((t - 1.0) / 0.065)
+            out = []
+            for i, ch in enumerate(self.NAME):
+                if i < shown or ch == " ":
+                    out.append(ch)
+                elif i < shown + 3:
+                    out.append(self.rnd.choice("#$%&*@/\\<>=+01"))
+                else:
+                    out.append(" ")
+            self.title.text = "".join(out)
+            self.title.opacity = 1
+        if t >= 1.9:
+            self.sub.opacity = min(1.0, (t - 1.9) / 0.4)
+
+        self.fx.update(dt)
+        if t >= 3.2:
+            self.finish()
+
+    def finish(self):
+        if self.done:
+            return
+        self.done = True
+        self.ev.cancel()
+        a = Animation(opacity=0, d=0.4)
+        a.bind(on_complete=lambda *x: Window.remove_widget(self))
+        a.start(self)
+
+
+
 class WordLabel(Label):
     """Pojedyncze słowo tekstu: obrót i skala do animacji."""
     angle = NumericProperty(0)
@@ -3369,7 +3557,7 @@ Window.clearcolor = BG                          # bez białego błysku przy star
 
 
 class MuzykaApp(App):
-    now_text = StringProperty("Leox Player")
+    now_text = StringProperty("Lighting Star")
     status = StringProperty("")
     pos = NumericProperty(0)
     dur = NumericProperty(1)
@@ -3404,7 +3592,7 @@ class MuzykaApp(App):
     REPEAT = {"off": "Powt. -", "all": "Powt. wsz.", "one": "Powt. 1"}
 
     def build(self):
-        self.title = "Leox Player"
+        self.title = "Lighting Star"
         if IS_DESKTOP:
             Window.bind(on_key_down=self.desktop_keys)
             Clock.schedule_once(self.desktop_start, 0.5)
@@ -4015,7 +4203,7 @@ class MuzykaApp(App):
         elif ev == "ended":
             self.active, self.is_fav, self.play_label = False, False, "Play"
             self.now_text = {"timer": "Wyłącznik czasowy: koniec",
-                             "quit": "Leox Player"}.get(msg.get("reason"), "Koniec kolejki")
+                             "quit": "Lighting Star"}.get(msg.get("reason"), "Koniec kolejki")
             if msg.get("reason") == "timer":
                 self.sleep_end_track, self.timer_label = False, "Wyłącznik"
             self.pulse_stop()
@@ -4092,7 +4280,7 @@ class MuzykaApp(App):
     def quit_background(self):
         if self.apk:
             self.player.cmd(cmd="quit")
-            self.active, self.play_label, self.now_text = False, "Play", "Leox Player"
+            self.active, self.play_label, self.now_text = False, "Play", "Lighting Star"
             self.pulse_stop()
             self.set_status("Odtwarzacz w tle zamknięty")
 
@@ -6854,7 +7042,7 @@ class MuzykaApp(App):
             self.set_status("Podsumowanie zbiera dane od tej wersji - posłuchaj trochę muzyki")
             return
         tops = s_["top_tracks"]
-        cards = [("Twój rok", str(year), "w Leox Player", ""),
+        cards = [("Twój rok", str(year), "w Lighting Star", ""),
                  ("Słuchałeś przez", s_["minutes"], "minut", ""),
                  ("Odtworzenia", s_["plays"], f"{s_['distinct']} różnych utworów", ""),
                  ("Utwór roku", tops[0][0][0], tops[0][0][1] + f"   ({tops[0][1]}x)",
@@ -6863,7 +7051,7 @@ class MuzykaApp(App):
                   "\n".join(f"{i + 2}. {a}" for i, (a, _) in enumerate(s_["top_artists"][1:]))),
                  ("Twoja godzina", f"{s_['hour']}:00" if s_["hour"] is not None else "-",
                   "o tej porze słuchasz najczęściej", ""),
-                 ("To był dobry rok", ":)", "Dziękujemy, że słuchasz z Leox Player", "")]
+                 ("To był dobry rok", ":)", "Dziękujemy, że słuchasz z Lighting Star", "")]
         root = FloatLayout()
         box = BoxLayout(orientation="vertical", padding=dp(20), spacing=dp(12),
                         size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
@@ -7021,7 +7209,7 @@ class MuzykaApp(App):
     def backup_share(self):
         data = self.backup_payload()
         try:
-            share_text(data, f"Leox Player - kopia {datetime.date.today().isoformat()}")
+            share_text(data, f"Lighting Star - kopia {datetime.date.today().isoformat()}")
             self.set_status("Wybierz, gdzie zapisać kopię (np. Dysk Google)")
         except Exception:
             out = self.export_dir / f"leox-kopia-{datetime.date.today().isoformat()}.json"
@@ -7037,7 +7225,7 @@ class MuzykaApp(App):
                 d = json.loads(v["data"])
                 assert d.get("leox") == 1
             except Exception:
-                self.set_status("To nie jest kopia Leox Player")
+                self.set_status("To nie jest kopia Lighting Star")
                 return
             pop.dismiss()
             n = self.apply_backup(d)
@@ -7244,44 +7432,10 @@ class MuzykaApp(App):
 
     # --- ekran powitalny
     def show_splash(self):
-        if not ANIM["on"]:
-            return
-        ov = FloatLayout()
-        with ov.canvas.before:
-            Color(*BG)
-            rect = Rectangle(texture=white_tex())
-        ov.bind(pos=lambda w, v: setattr(rect, "pos", v), size=lambda w, v: setattr(rect, "size", v))
-        disc = VinylDisc(size_hint=(None, None), size=(dp(170), dp(170)), opacity=0,
-                         pos_hint={"center_x": 0.5, "center_y": 0.6})
-        logo = WordLabel(text="LEOX", font_size=sp(54), bold=True, color=ACCENT,
-                         size_hint=(None, None), wscale=0.3, opacity=0,
-                         pos_hint={"center_x": 0.5, "center_y": 0.4})
-        logo.texture_update()
-        logo.size = logo.texture_size
-        sub = Label(text="Player", font_size=sp(22), color=TEXT, size_hint=(None, None),
-                    opacity=0, pos_hint={"center_x": 0.5, "center_y": 0.33})
-        sub.texture_update()
-        sub.size = sub.texture_size
-        fx = FxFront(border=False)
-        for w in (disc, logo, sub, fx):
-            ov.add_widget(w)
-        Window.add_widget(ov)
-        Animation(opacity=1, d=0.4).start(disc)
-        Animation(angle=540, d=1.8, t="out_cubic").start(disc)
-        Animation(opacity=1, wscale=1, d=0.6, t="out_back").start(logo)
-        Clock.schedule_once(lambda dt: Animation(opacity=1, d=0.4).start(sub), 0.35)
-        ev = Clock.schedule_interval(lambda dt: fx.update(dt), 1 / 30)
-
-        def boom(_dt):
-            fx.burst(Window.width / 2, Window.height * 0.6, n=60)
-            fx.ring(Window.width / 2, Window.height * 0.6)
-        Clock.schedule_once(boom, 0.5)
-
-        def end(_dt):
-            a = Animation(opacity=0, d=0.45)
-            a.bind(on_complete=lambda *x: (ev.cancel(), Window.remove_widget(ov)))
-            a.start(ov)
-        Clock.schedule_once(end, 2.0)
+        """Intro Lighting Star: piorun uderza, gwiazda się rysuje, napis się składa."""
+        intro = StarIntro(fast=not ANIM["on"])
+        Window.add_widget(intro)
+        intro.start()
 
     # --- szukaj wszędzie
     @staticmethod
@@ -7632,7 +7786,7 @@ class MuzykaApp(App):
             self.player.stop()                  # w APK usługa gra dalej
 
 # =====================================================================
-#  LEOX PLAYER - DODATEK YOUTUBE+
+#  LIGHTING STAR - DODATEK YOUTUBE+
 #  Strona główna z kategoriami, podpowiedzi wyszukiwania, "Pokaż więcej",
 #  zakładka Pobrane i Shorts.
 #
@@ -8607,7 +8761,7 @@ for _name, _fn in list(vars(YTPlus).items()):
 
 
 # =====================================================================
-#  LEOX PLAYER - DODATEK KAFELKI (gra: dotykaj czarnych kafelków)
+#  LIGHTING STAR - DODATEK KAFELKI (gra: dotykaj czarnych kafelków)
 # =====================================================================
 import array
 import wave
@@ -9299,7 +9453,7 @@ for _name, _fn in list(vars(TilesPlus).items()):
 
 
 # =====================================================================
-#  LEOX PLAYER - SPOŁECZNOŚĆ (Supabase)
+#  LIGHTING STAR - SPOŁECZNOŚĆ (Supabase)
 #  Konta i profile, czat publiczny, wspólna muzyka na serwerze,
 #  panel admina: akceptacja kont, bany, wyciszanie, przerwa techniczna,
 #  ogłoszenia, statystyki, dodawanie i usuwanie utworów.
@@ -9591,7 +9745,7 @@ class OnlinePlus:
             return
         mv = ModalView(auto_dismiss=False, size_hint=(1, 1), background_color=(0, 0, 0, 0.96))
         box = BoxLayout(orientation="vertical", padding=dp(24), spacing=dp(14))
-        box.add_widget(Label(text="Leox Player", font_size="30sp", color=ACCENT, bold=True,
+        box.add_widget(Label(text="Lighting Star", font_size="30sp", color=ACCENT, bold=True,
                              size_hint_y=None, height=dp(60)))
         lbl = Label(text=msg, color=TEXT, font_size="17sp", halign="center", valign="middle")
         lbl.bind(size=lambda w, s: setattr(w, "text_size", (s[0], None)))
@@ -9623,7 +9777,7 @@ class OnlinePlus:
         mv = ModalView(auto_dismiss=False, size_hint=(1, 1), background_color=(0, 0, 0, 0.97))
         self.online_login_view = mv
         box = BoxLayout(orientation="vertical", padding=dp(22), spacing=dp(10))
-        box.add_widget(Label(text="Leox Player", font_size="30sp", color=ACCENT, bold=True,
+        box.add_widget(Label(text="Lighting Star", font_size="30sp", color=ACCENT, bold=True,
                              size_hint_y=None, height=dp(56)))
         msg = Label(text=info or "Zaloguj się albo załóż konto.", color=MUTED, font_size="14sp",
                     size_hint_y=None, height=dp(52), halign="center", valign="middle")
@@ -10531,7 +10685,7 @@ for _name, _fn in list(vars(OnlinePlus).items()):
 
 
 # =====================================================================
-#  LEOX PLAYER - AUTOMATYCZNA AKTUALIZACJA (tylko APK)
+#  LIGHTING STAR - AUTOMATYCZNA AKTUALIZACJA (tylko APK)
 #  Każde budowanie na GitHubie wystawia wydanie (Release) z plikami
 #  LeoxPlayer.apk i version.json. Aplikacja sprawdza je przy starcie.
 # =====================================================================
@@ -10700,12 +10854,12 @@ class UpdatePlus:
         if not Upd.canInstall(act):
             if getattr(self, "fu_view", None) is not None:
                 self.fu_state = "zgoda"
-                self.fu_set("Android musi pozwolić Leox Player instalować aktualizacje.\n"
+                self.fu_set("Android musi pozwolić Lighting Star instalować aktualizacje.\n"
                             "Włącz \"Zezwalaj z tego źródła\" i wróć do aplikacji.", 0,
                             "Otwórz ustawienia")
                 return
             self.list_popup("Zezwól na aktualizacje", [
-                {"text": "Android musi pozwolić Leox Player instalować aktualizacje.\n"
+                {"text": "Android musi pozwolić Lighting Star instalować aktualizacje.\n"
                          "Dotknij, włącz \"Zezwalaj z tego źródła\" i wróć do aplikacji.",
                  "h": 120, "tap": lambda b: Upd.openInstallSettings(act)}])
             return
@@ -10824,7 +10978,7 @@ for _name, _fn in list(vars(UpdatePlus).items()):
 
 
 # =====================================================================
-#  LEOX PLAYER - UKŁAD POZIOMY NA KOMPUTERZE
+#  LIGHTING STAR - UKŁAD POZIOMY NA KOMPUTERZE
 #  Szerokie okno: lista i wyszukiwarka z lewej, odtwarzanie z prawej.
 # =====================================================================
 class LandscapePlus:
@@ -10952,12 +11106,19 @@ for _name, _fn in list(vars(LandscapePlus).items()):
 
 
 # =====================================================================
-#  LEOX PLAYER - DODATKI NA KOMPUTER
+#  LIGHTING STAR - DODATKI NA KOMPUTER
 #  Podświetlanie pod kursorem, tytuł okna z utworem, powiadomienia
 #  z czatu w systemie (notify-send), lista skrótów klawiszowych.
 # =====================================================================
 class DesktopPlus:
     def desktop_start(self, *_):
+        try:                                    # stary skrót w menu: nowa nazwa
+            d = Path.home() / ".local/share/applications/leox-player.desktop"
+            if d.exists() and "Name=Leox Player" in d.read_text(encoding="utf-8"):
+                d.write_text(d.read_text(encoding="utf-8").replace("Name=Leox Player",
+                                                                   "Name=Lighting Star"), encoding="utf-8")
+        except OSError:
+            pass
         icon = Path(__file__).with_name("ubuntu") / "leox-desktop.png"
         if icon.exists():
             self.icon = str(icon)
@@ -10976,7 +11137,7 @@ class DesktopPlus:
         sub = self.now_sub if self.active else ""
         title = f"{sub} - {t}" if sub and t else (t or "")
         try:
-            Window.set_title(f"{title}  |  Leox Player" if title else "Leox Player")
+            Window.set_title(f"{title}  |  Lighting Star" if title else "Lighting Star")
         except Exception:
             pass
 
@@ -11078,7 +11239,7 @@ class DesktopPlus:
         import subprocess
         icon = Path(__file__).with_name("ubuntu") / "leox-desktop.png"
         try:
-            subprocess.Popen(["notify-send", "-a", "Leox Player", "-i", str(icon), title, body[:500]],
+            subprocess.Popen(["notify-send", "-a", "Lighting Star", "-i", str(icon), title, body[:500]],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             pass

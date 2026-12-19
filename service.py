@@ -1,4 +1,4 @@
-"""Leox Player - usługa odtwarzania w tle (tylko APK).
+"""Lighting Star - usługa odtwarzania w tle (tylko APK).
 
 Gra kolejkę także po zamknięciu aplikacji, pokazuje panel w powiadomieniu
 (poprzedni / pauza / następny / zamknij), obsługuje przyciski słuchawek
