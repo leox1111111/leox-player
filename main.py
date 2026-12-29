@@ -2140,6 +2140,9 @@ class RemotePlayer:
                 msg = json.loads(data.decode("utf-8"))
             except Exception:
                 continue
+            if msg.get("event") in ("library", "queue"):     # zmiana od Jarvisa, nie z usługi
+                Clock.schedule_once(lambda dt, m=msg: self.on_msg(m))
+                continue
             if not self.alive:
                 self.alive = True
                 for kw in self.pending:
@@ -4274,6 +4277,16 @@ class MuzykaApp(App):
                 self.sleep_end_track, self.timer_label = False, "Wyłącznik"
             self.pulse_stop()
             self.refresh()
+        elif ev == "library":                   # Jarvis zmienił playlisty albo utwory
+            self.refresh()
+        elif ev == "queue":                     # Jarvis włącza swoją kolejkę, zaraz przyjdzie "started"
+            try:
+                q = json.loads(Path(msg["queue_file"]).read_text(encoding="utf-8"))
+            except Exception:
+                return
+            self.queue, self.qi = [tuple(x) for x in q], -1
+            self.active, self.pending_stream = False, None
+            self.player.paused = False
         elif ev == "state":                     # aplikacja uruchomiona ponownie, usługa gra dalej
             if self.queue or not msg.get("queue_file") or not msg.get("active"):
                 return

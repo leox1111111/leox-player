@@ -377,6 +377,8 @@ class Usluga:
                 self.media_off()
         elif c == "quit":
             self.end("quit")
+        elif c == "ping":                       # Jarvis sprawdza, czy usługa już słucha
+            self.sock.sendto(b"ok", ("127.0.0.1", int(m["port"])))
 
     def apply_settings(self, m):
         if m.get("repeat") in ("off", "all", "one"):
