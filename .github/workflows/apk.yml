@@ -80,6 +80,15 @@ jobs:
         run: mkdir -p ~/.android && cp debug.keystore ~/.android/debug.keystore
       - name: Budowanie
         run: yes | buildozer android debug 2>&1 | tee build.log; test -n "$(ls bin/*.apk 2>/dev/null)"
+      - name: Podpis stałym kluczem (bez tego Android odrzuca aktualizację)
+        run: |
+          # Gradle na GitHubie nie bierze klucza z ~/.android i za każdym razem tworzy nowy.
+          SIGNER=~/.buildozer/android/platform/android-sdk/build-tools/34.0.0/apksigner
+          $SIGNER sign --ks debug.keystore --ks-pass pass:android bin/*.apk
+          MA=$($SIGNER verify --print-certs bin/*.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          MA_BYC=$(keytool -list -keystore debug.keystore -storepass android | sed -n 's/^Certificate fingerprint (SHA-256): //p' | tr -d ':' | tr 'A-F' 'a-f')
+          echo "podpis: $MA, klucz: $MA_BYC"
+          test -n "$MA" && test "$MA" = "$MA_BYC"
       - name: Wydanie (automatyczna aktualizacja w aplikacji)
         if: success() && github.ref == 'refs/heads/main'
         env:
