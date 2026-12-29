@@ -85,7 +85,7 @@ jobs:
           # Gradle na GitHubie nie bierze klucza z ~/.android i za każdym razem tworzy nowy.
           SIGNER=$(ls ~/.buildozer/android/platform/android-sdk/build-tools/*/apksigner | sort -V | tail -1)
           $SIGNER sign --ks debug.keystore --ks-pass pass:android bin/*.apk
-          MA=$($SIGNER verify --print-certs bin/*.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          MA=$($SIGNER verify --print-certs bin/*.apk | tee /dev/stderr | sed -n 's/.*certificate SHA-256 digest: //p' | sort -u)
           MA_BYC=$(keytool -list -keystore debug.keystore -storepass android | sed -n 's/^Certificate fingerprint (SHA-256): //p' | tr -d ':' | tr 'A-F' 'a-f')
           echo "podpis: $MA, klucz: $MA_BYC"
           test -n "$MA" && test "$MA" = "$MA_BYC"
