@@ -212,6 +212,50 @@ def clean_artist(s):
     return re.sub(r"(VEVO|\s-\sTopic)$", "", s or "").strip()
 
 
+COVERS = {"dir": None}           # prywatny folder okładek (galeria go nie widzi)
+
+
+def private_cover(path):
+    """Miejsce okładki utworu w prywatnym folderze aplikacji."""
+    return Path(COVERS["dir"]) / ("u_" + hashlib.md5(Path(path).stem.encode("utf-8")).hexdigest() + ".jpg")
+
+
+def find_cover(path):
+    """Okładka utworu: prywatna albo własny obraz użytkownika obok pliku."""
+    p = Path(path)
+    for c in ([private_cover(p)] if COVERS["dir"] else []) + [p.with_suffix(".jpg"), p.with_suffix(".png")]:
+        if c.exists():
+            return c
+    return None
+
+
+def yt_list_url(text):
+    """Link do miksu lub playlisty YouTube w postaci, którą da się wczytać bez logowania.
+    Zwraca "", gdy w tekście nie ma listy."""
+    m = re.search(r"https?://\S+", text or "")
+    if not m:
+        return ""
+    u = urllib.parse.urlparse(m.group(0))
+    host = (u.hostname or "").lower()
+    if host != "youtu.be" and host != "youtube.com" and not host.endswith(".youtube.com"):
+        return ""
+    qs = urllib.parse.parse_qs(u.query)
+    lst = (qs.get("list") or [""])[0]
+    vid = (qs.get("v") or [""])[0]
+    if not vid and host == "youtu.be":
+        vid = u.path.strip("/")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+        vid = ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{2,80}", lst):
+        return ""
+    if lst.startswith("RD") and not lst.startswith("RDCLAK"):     # miks, także "Mój miks"
+        k = re.fullmatch(r"RD(?:MM|AMVM)?([A-Za-z0-9_-]{11})", lst)
+        seed = k.group(1) if k else vid
+        if seed:
+            return f"https://www.youtube.com/watch?v={seed}&list=RD{seed}"
+    return f"https://www.youtube.com/playlist?list={lst}"
+
+
 def split_name(stem):
     """'Kanał - Wykonawca - Tytuł (Official Video) [id]' -> (tytuł, wykonawca)."""
     s = re.sub(r"\s*\[[A-Za-z0-9_-]{11}\]$", "", stem).strip()
@@ -792,8 +836,8 @@ class LeoxWeb:
                         web.serve_file(self, u.path[6:22], head)
                     elif u.path.startswith("/okladka/"):
                         r = web.lookup(u.path[9:25])
-                        jpg = Path(r[0]).with_suffix(".jpg") if r else None
-                        if jpg and jpg.exists():
+                        jpg = find_cover(r[0]) if r else None
+                        if jpg:
                             self.send(jpg.read_bytes(), "image/jpeg", head=head)
                         else:
                             self.send(b"", "text/plain", 404, head)
@@ -854,7 +898,7 @@ class LeoxWeb:
 
     def cover_url(self, path):
         k = hashlib.md5(path.encode()).hexdigest()[:16]
-        return f"{self.base}/okladka/{k}" if Path(path).with_suffix(".jpg").exists() else ""
+        return f"{self.base}/okladka/{k}" if find_cover(path) else ""
 
     def serve_file(self, h, key, head):
         r = self.lookup(key)
@@ -3661,6 +3705,11 @@ class MuzykaApp(App):
         self.dl_jobs, self.dl_running, self.dl_lock = [], False, threading.Lock()
         self.cover_dir = Path(self.user_data_dir) / "okladki"
         self.cover_dir.mkdir(exist_ok=True)
+        COVERS["dir"] = str(self.cover_dir)
+        try:                                    # galeria pomija foldery z tym plikiem
+            (Path(self.user_data_dir) / ".nomedia").touch()
+        except OSError:
+            pass
         self.viz = self.lib.get_setting("wizualizacja", "0") == "1"
         self.viz_k = 1 if self.viz else 0
         ANIM["on"] = self.lib.get_setting("animacje", "1") == "1"
@@ -4050,6 +4099,9 @@ class MuzykaApp(App):
             self.load_cover(t[0])
         if not self.is_stream(t[0]):
             self.lib.add_history(t[0])
+        self.close_ask_save()
+        if self.is_youtube(t[0]):
+            Clock.schedule_once(lambda dt: self.ask_save(t), 1.5)
         if self.keeps_position(t[0]) and not self.cast:
             saved = self.lib.get_pos(t[0])
             if saved > 15 and self.player.duration() > 600:
@@ -4454,8 +4506,10 @@ class MuzykaApp(App):
 
         def work():
             p = Path(path)
-            for c in (p.with_suffix(".jpg"), p.with_suffix(".png"),
-                      p.parent / "cover.jpg", p.parent / "folder.jpg"):
+            own = find_cover(p)
+            if own:
+                return str(own)
+            for c in (p.parent / "cover.jpg", p.parent / "folder.jpg"):
                 if c.exists():
                     return str(c)
             if not mutagen:
@@ -4515,7 +4569,44 @@ class MuzykaApp(App):
                 if not getattr(self, "restore_checked", False):
                     self.auto_restore()
             self.refresh()
-        self.run_bg(self.lib.scan, done)
+
+        def work():
+            res = self.lib.scan()
+            try:
+                self.hide_covers()
+            except Exception:
+                pass
+            return res
+        self.run_bg(work, done)
+
+    def hide_covers(self):
+        """Okładki zapisane przez starsze wersje obok muzyki przenosi do prywatnego folderu,
+        żeby zniknęły z galerii. Rusza tylko pliki z identyfikatorem YouTube w nazwie."""
+        import shutil
+        moved = []
+        for d in {Path(self.dl_dir)} | {Path(r[0]).parent for r in self.lib.tracks()}:
+            try:
+                files = [f for f in d.iterdir()
+                         if f.suffix.lower() == ".jpg" and YT_ID_RE.search(f.stem[-13:])]
+            except OSError:
+                continue
+            for f in files:
+                try:
+                    dst = private_cover(f)
+                    if not dst.exists():
+                        shutil.copyfile(str(f), str(dst))
+                    f.unlink()
+                    moved.append(str(f))
+                except OSError:
+                    continue
+        if moved and not IS_DESKTOP:            # galeria od razu zapomina o tych plikach
+            try:
+                from jnius import autoclass
+                autoclass("android.media.MediaScannerConnection").scanFile(
+                    android_context(), moved, None, None)
+            except Exception:
+                pass
+        return len(moved)
 
     # --- automatyczna kopia playlist (przetrwa odinstalowanie aplikacji)
     def autobackup_file(self):
@@ -4657,18 +4748,28 @@ class MuzykaApp(App):
 
     def download_url(self, url):
         """Film albo cała playlista z YouTube."""
-        if "list=" not in url and "/playlist" not in url:
+        lst = yt_list_url(url)
+        if not lst:
             self.download(url)
             return
-        self.set_status("Wczytywanie playlisty...")
+        url = lst
+        self.set_status("Wczytywanie miksu lub playlisty...")
 
         def work():
             import yt_dlp
             with yt_dlp.YoutubeDL({"quiet": True, "logger": QUIET, "no_warnings": True,
-                                   "extract_flat": "in_playlist"}) as ydl:
-                info = ydl.extract_info(url, download=False)
-            return (info.get("title") or "Playlista YouTube",
-                    [self.entry(e) for e in info.get("entries") or [] if e])
+                                   "extract_flat": "in_playlist",
+                                   **({"playlistend": 100} if "list=RD" in url else {})}) as ydl:
+                info = ydl.extract_info(url, download=False) or {}
+            out, seen = [], set()
+            for e in info.get("entries") or []:
+                if e and e.get("id") and e["id"] not in seen:     # miks potrafi się powtarzać
+                    seen.add(e["id"])
+                    out.append(self.entry(e))
+            if not out:
+                raise RuntimeError("Ta lista jest pusta albo prywatna. Otwórz w niej dowolny "
+                                   "utwór i skopiuj link do tego utworu.")
+            return info.get("title") or "Playlista YouTube", out
 
         def done(res):
             if isinstance(res, Exception):
@@ -4768,7 +4869,7 @@ class MuzykaApp(App):
             fp = info["requested_downloads"][0]["filepath"]
             urllib.request.urlretrieve(
                 f"https://i.ytimg.com/vi/{info['id']}/hqdefault.jpg",
-                str(Path(fp).with_suffix(".jpg")))
+                str(private_cover(fp)))
         except Exception:
             pass                                  # okładka nie jest konieczna
         job["pct"] = 100
@@ -5678,9 +5779,25 @@ class MuzykaApp(App):
             Clock.schedule_once(check, 15)
         self.run_bg(work, done)
 
-    def ask(self, title, cb):
+    def import_mix(self, *_):
+        """Link do miksu / playlisty YouTube; link ze schowka wpisuje się sam."""
+        text = ""
+        try:
+            from kivy.core.clipboard import Clipboard
+            text = (Clipboard.paste() or "").strip()
+        except Exception:
+            pass
+
+        def go(link):
+            if yt_list_url(link):
+                self.download_url(link)
+            else:
+                self.set_status("To nie jest link do miksu ani playlisty YouTube")
+        self.ask("Link do miksu lub playlisty YouTube", go, text if yt_list_url(text) else "")
+
+    def ask(self, title, cb, default=""):
         box = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(4))
-        ti = RoundInput(multiline=False, size_hint_y=None, height=dp(54))
+        ti = RoundInput(text=default, multiline=False, size_hint_y=None, height=dp(54))
         btn = RoundButton(text="OK", size_hint_y=None, height=dp(54),
                           bg=list(ACCENT_DIM))
         box.add_widget(ti)
@@ -5762,7 +5879,7 @@ class MuzykaApp(App):
                 self.next()
             try:
                 p.unlink()
-                for extra in (p.with_suffix(".jpg"), p.with_suffix(".png")):
+                for extra in (private_cover(p), p.with_suffix(".jpg"), p.with_suffix(".png")):
                     if extra.exists():
                         extra.unlink()
             except OSError as e:
@@ -5814,6 +5931,10 @@ class MuzykaApp(App):
             ("Efekty w rytm muzyki (zgoda na mikrofon)", lambda b: self.ask_mic()),
         ] + ([("Wyłącz granie w tle (zamknij odtwarzacz)", lambda b: self.quit_background())]
              if self.apk else []) + [
+            ("Importuj miks lub playlistę z YouTube", self.import_mix),
+            (f"Pytaj o pobranie słuchanego utworu: "
+             f"{'wł.' if self.lib.get_setting('pytaj_pobrac', '1') == '1' else 'wył.'}",
+             lambda b: self.toggle_ask_save()),
             ("Pobierz z linku (film lub playlista)",
              lambda b: self.ask("Link YouTube", self.download_url)),
             ("Kanały YouTube", lambda b: self.show_channels()),
@@ -7155,10 +7276,9 @@ class MuzykaApp(App):
         except Exception:
             pass
         if cover:
-            jpg = Path(path).with_suffix(".jpg")
             try:
-                if not jpg.exists():
-                    jpg.write_bytes(cover)
+                if not find_cover(path):
+                    private_cover(path).write_bytes(cover)
             except OSError:
                 pass
         self.lib.set_tags(path, info["title"], info["artist"])
@@ -7930,8 +8050,40 @@ class YTPlus:
         return [self.entry(e) for e in yt_flat(url, start, end)]
 
     def yt_home(self, page=0, ctx=None):
-        """Strona główna: podobne do ostatnio oglądanych, nowe z zapisanych kanałów
-        i popularne w tym tygodniu. ctx pamięta wybór źródeł dla kolejnych stron."""
+        """Dla Ciebie: głównie propozycje z pobranej muzyki, między nimi podobne do oglądanych
+        i nowości z zapisanych kanałów. Bez pobranych utworów - sama druga część."""
+        ctx = ctx if ctx is not None else {}
+        if not self.lib.tracks():
+            return self.yt_home_watched(page, ctx)
+        mine, rest = [], []
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fm = ex.submit(self.yt_from_downloads, page, ctx)
+            fr = ex.submit(self.yt_home_watched, page, ctx)
+            try:
+                mine = fm.result()
+            except Exception:
+                pass
+            try:
+                rest = fr.result()
+            except Exception:
+                if not mine:
+                    raise
+        if not mine:
+            return rest
+        have, out, seen = ctx.get("dl_have") or set(), [], set()
+        rest = [v for v in rest if v["id"] not in have]
+        while mine or rest:                     # trzy z pobranych, jedna z reszty
+            for v in mine[:3] + rest[:1]:
+                if v["id"] not in seen:
+                    seen.add(v["id"])
+                    out.append(v)
+            mine, rest = mine[3:], rest[1:]
+        return out
+
+    def yt_home_watched(self, page=0, ctx=None):
+        """Podobne do ostatnio oglądanych, nowe z zapisanych kanałów i popularne
+        w tym tygodniu. ctx pamięta wybór źródeł dla kolejnych stron."""
         ctx = ctx if ctx is not None else {}
         if "seeds" not in ctx:
             hist = [h for h in self.lib.yt_list("yt_history")[:12] if h.get("id")]
@@ -8095,10 +8247,80 @@ class YTPlus:
             self.refresh()
         rows = [{"text": f"[b]Nowa playlista[/b]\n{escape_markup(suggested) if suggested else 'podasz nazwę'}",
                  "markup": True, "h": 76, "bg": list(ACCENT_DIM),
-                 "tap": lambda b: self.ask(f"Nazwa nowej playlisty (np. {suggested or 'Moja'})",
-                                           into)}]
+                 "tap": lambda b: self.ask("Nazwa nowej playlisty", into, suggested)}]
         rows += [{"text": n, "tap": lambda b, n=n: into(n)} for _i, n in self.lib.playlists()]
         self.list_popup(f"Dodaj {len(vids)} do playlisty", rows)
+
+    # --- "nie masz tego utworu - pobrać?"
+    def toggle_ask_save(self):
+        on = self.lib.get_setting("pytaj_pobrac", "1") != "1"
+        self.lib.set_setting("pytaj_pobrac", "1" if on else "0")
+        self.set_status(f"Pytanie o pobranie słuchanego utworu: {'wł.' if on else 'wył.'}")
+
+    def close_ask_save(self, *_):
+        bar, self.save_bar = getattr(self, "save_bar", None), None
+        if bar is not None and bar.parent:
+            bar.parent.remove_widget(bar)
+
+    def ask_save(self, t):
+        """Gra utwór z YouTube, którego nie ma w bibliotece: pasek u góry z pytaniem.
+        Każdy utwór pyta raz na uruchomienie i nie przerywa muzyki."""
+        if (self.lib.get_setting("pytaj_pobrac", "1") != "1" or not self.active
+                or self.current_path() != t[0] or getattr(self, "fu_view", None) is not None
+                or getattr(self, "online_lock_view", None) is not None):
+            return
+        m = re.search(r"(?:[?&]v=|youtu\.be/|/shorts/)([A-Za-z0-9_-]{11})", t[0])
+        if not m:
+            return
+        vid = m.group(1)
+        asked = self.__dict__.setdefault("save_asked", set())
+        if (vid in asked or vid in {i for _t, i, _a in self.downloaded_ids()}
+                or any(vid in j["url"] and j["state"] in ("czeka", "pobiera") for j in self.dl_jobs)):
+            return
+        asked.add(vid)
+        self.close_ask_save()
+        bar = BoxLayout(orientation="vertical", size_hint=(None, None), spacing=dp(6),
+                        padding=dp(12), height=dp(132), width=min(Window.width - dp(20), dp(520)))
+        with bar.canvas.before:
+            Color(*BG_POP[:3], 1)
+            back = RoundedRectangle(radius=[dp(16)])
+            Color(*ACCENT[:3], 0.8)
+            edge = Line(width=dp(1.2))
+
+        def lay(*_):
+            back.pos, back.size = bar.pos, bar.size
+            edge.rounded_rectangle = (bar.x, bar.y, bar.width, bar.height, dp(16))
+
+        def place(*_):
+            bar.width = min(Window.width - dp(20), dp(520))
+            bar.pos = ((Window.width - bar.width) / 2, Window.height - bar.height - dp(44))
+        bar.bind(pos=lay, size=lay)
+        lbl = Label(text=f"Nie masz tego utworu. Pobrać?\n{t[1]}", font_size="14sp", color=TEXT,
+                    halign="left", valign="middle", max_lines=2, shorten=True, shorten_from="right")
+        lbl.bind(size=lambda w, sz: setattr(w, "text_size", sz))
+        bar.add_widget(lbl)
+        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(6))
+
+        def save(*_):
+            self.close_ask_save()
+            self.download(f"https://www.youtube.com/watch?v={vid}", title=t[1], quiet=True)
+            self.set_status(f"Pobieranie: {t[1]}")
+
+        def never(*_):
+            self.close_ask_save()
+            self.lib.set_setting("pytaj_pobrac", "0")
+            self.set_status("Nie będę pytać. Włączysz to z powrotem w menu Więcej.")
+        for text, fn, bg in (("Pobierz", save, ACCENT_DIM), ("Nie", self.close_ask_save, CARD_HI),
+                             ("Nie pytaj więcej", never, CARD_HI)):
+            b = RoundButton(text=text, bg=list(bg), font_size="13sp")
+            b.bind(on_release=fn)
+            row.add_widget(b)
+        bar.add_widget(row)
+        self.save_bar = bar
+        place()
+        lay()
+        Window.add_widget(bar)
+        Clock.schedule_once(lambda dt: self.close_ask_save() if self.save_bar is bar else None, 15)
 
     def downloaded_ids(self):
         """Identyfikatory YouTube pobranej muzyki (z nazw plików), od najnowszych."""
@@ -8122,11 +8344,11 @@ class YTPlus:
             have = {i for _t, i, _a in items}
             recent = items[:30]
             ctx["dl_seeds"] = [i for _t, i, _a in random.sample(recent, min(4, len(recent)))]
-            arts = Counter(a for _t, _i, a in items if a and a != "?")
+            arts = Counter(r[2] for r in self.lib.tracks() if r[2] and r[2] != "?")
             ctx["dl_artists"] = [a for a, _n in arts.most_common(6)]
             random.shuffle(ctx["dl_artists"])
             ctx["dl_have"] = have
-        if not ctx["dl_seeds"]:
+        if not ctx["dl_seeds"] and not ctx["dl_artists"]:
             return []
         jobs = [lambda i=i: [self.entry(e) for e in yt_flat(
             f"https://www.youtube.com/watch?v={i}&list=RD{i}", page * 8 + 2, page * 8 + 9)]
@@ -8254,6 +8476,7 @@ class YTPlus:
             strip.clear_widgets()
             q = ti.text.strip()
             chip("Shorts", lambda: self.show_shorts(ti.text.strip()), ACCENT_DIM)
+            chip("Importuj miks", self.import_mix, ACCENT_DIM)
             recent = self.yt_recent()
             if q:
                 low = q.casefold()
@@ -8358,6 +8581,13 @@ class YTPlus:
         def search(q, remember=True):
             q = q.strip()
             if len(q) < 2:
+                return
+            if yt_list_url(q):                  # wklejony link do miksu / playlisty
+                cancel_timers()
+                st["skip"] = True
+                ti.text = ""
+                st["skip"] = False
+                self.download_url(q)
                 return
             if remember:
                 self.yt_remember(q)
