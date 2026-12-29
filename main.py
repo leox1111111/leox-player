@@ -2648,8 +2648,22 @@ class FxFront(Widget):
                                          max(self.width - dp(6), 1), max(self.height - dp(6), 1),
                                          dp(24))
 
+    quiet = False                       # True = bez cząsteczek (widać napisy / karaoke)
+
+    def hush(self, on):
+        if on == self.quiet:
+            return
+        self.quiet = on
+        if on:
+            for b in self.bits:
+                self.canvas.remove(b["g"])
+            for r in self.rings:
+                self.canvas.remove(r["g"])
+            self.bits, self.rings = [], []
+            self.flash_c.a = 0
+
     def burst(self, x, y, n=36, power=1.0, sparkle=False):
-        if not ANIM["on"]:
+        if not ANIM["on"] or self.quiet:
             return
         cols = palette()
         for _ in range(n):
@@ -2671,7 +2685,7 @@ class FxFront(Widget):
                               "spin": 0 if sparkle else random.uniform(4, 10)})
 
     def ring(self, x, y, maxr=None):
-        if not ANIM["on"]:
+        if not ANIM["on"] or self.quiet:
             return
         g = InstructionGroup()
         c = Color(*ACCENT[:3], 0.7)
@@ -5438,6 +5452,7 @@ class MuzykaApp(App):
                            size_hint=(1, None), height=dp(60), pos_hint={"x": 0, "y": 0})
         sub_lbl.bind(size=lambda w, sz: setattr(w, "text_size", (sz[0] - dp(20), None)))
         area.add_widget(sub_lbl)
+        self.vid_subs = (st, sub_lbl)
         box.add_widget(area)
         ctrl = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(2))
         b_back = RoundButton(text="-10 s")
@@ -6003,9 +6018,25 @@ class MuzykaApp(App):
         if playing and self.energy > self.energy_avg * 1.18 + 0.03 and now - self.last_beat > 0.28:
             self.last_beat, self.beat = now, 1.0
         self.beat = max(0.0, self.beat - dt * 3.5)
-        if ANIM["on"]:
+        quiet = self.captions_on()
+        self.fx_front.hush(quiet)
+        self.fx_back.opacity = 0 if quiet else 1
+        if ANIM["on"] and not quiet:
             self.fx_back.update(dt, self.energy)
+        if ANIM["on"]:
             self.fx_front.update(dt, self.beat, playing)
+
+    def captions_on(self):
+        """Czy na ekranie są napisy: tekst piosenki, karaoke albo napisy w filmie."""
+        if getattr(self, "ly", None):
+            return True
+        vs = getattr(self, "vid_subs", None)
+        if vs:
+            try:
+                return bool(vs[0].get("lang")) and vs[1].get_root_window() is not None
+            except Exception:
+                return False
+        return False
 
     def fx_at(self, wid, kind):
         """Efekt w miejscu przycisku lub paska."""
@@ -6656,8 +6687,6 @@ class MuzykaApp(App):
             if ANIM["on"] and i >= 0:
                 cur_l.wscale = 0.85
                 anim(cur_l, d=0.35, t="out_back", wscale=1)
-                Clock.schedule_once(lambda dt: ly["fx"].burst(
-                    cur_l.center_x, cur_l.center_y, n=8, power=0.5, sparkle=True), 0.05)
         if i < 0:
             cur_l.text = "..."
             return
@@ -6773,7 +6802,6 @@ class MuzykaApp(App):
         anim(lbl, d=0.4, t="out_back", wscale=1)
         anim(lbl, d=0.25, opacity=1)
         ly["words"].append(lbl)
-        ly["fx"].burst(lbl.center_x, lbl.center_y, n=10, power=0.35, sparkle=True)
         if len(ly["words"]) > 16:
             self.ly_fade(ly["words"][:len(ly["words"]) - 16])
 
@@ -9685,6 +9713,8 @@ class OnlinePlus:
         else:
             self.online_check()
         Clock.schedule_interval(self.online_check, 60)
+        Clock.schedule_interval(self.sync_tick, 60)
+        Clock.schedule_once(self.sync_tick, 15)
 
     def online_check(self, *_):
         if not self.online_ready() or not self.supa.logged_in():
@@ -9889,6 +9919,8 @@ class OnlinePlus:
         if self.is_admin():
             rows.append({"text": "PANEL ADMINA", "tap": lambda b: self.online_admin(),
                          "bg": list(ACCENT_DIM)})
+            rows.append({"text": "Synchronizacja telefon - komputer",
+                         "tap": lambda b: self.show_sync()})
         rows.append({"text": "Wyloguj", "tap": lambda b: self.online_logout()})
         self.list_popup("Społeczność", rows)
         self.online_check()
@@ -10682,6 +10714,331 @@ for _name, _fn in list(vars(OnlinePlus).items()):
     if not _name.startswith("__"):
         setattr(MuzykaApp, _name, _fn)
 
+
+
+# =====================================================================
+#  LIGHTING STAR - SYNCHRONIZACJA TELEFON <-> KOMPUTER (tylko admin)
+#  Playlisty, ulubione, kanały, stacje i podcasty trzymane są w jednym
+#  wierszu tabeli admin_sync (dostęp ma tylko admin). Utwory z YouTube,
+#  których na drugim urządzeniu brakuje, pobierają się same.
+# =====================================================================
+class SyncPlus:
+    SYNC_MAX_DL = 40                    # tyle brakujących utworów naraz trafia do kolejki pobierania
+
+    def sync_on(self):
+        return (self.online_ready() and self.is_admin()
+                and self.lib.get_setting("sync", "1") == "1")
+
+    @staticmethod
+    def sync_key(e):
+        return e[2] if len(e) > 2 and e[2] else (e[0].casefold(), e[1].casefold())
+
+    @staticmethod
+    def sync_entry(row):
+        m = YT_ID_RE.search(Path(row[0]).name)
+        return [row[1] or "", row[2] or "", m.group(1) if m else ""]
+
+    def sync_pending(self):
+        try:
+            d = json.loads(self.lib.get_setting("sync_pending", "") or "{}")
+        except ValueError:
+            d = {}
+        d.setdefault("pl", {})
+        d.setdefault("fav", [])
+        return d
+
+    def sync_index(self):
+        by_id, by_ta = {}, {}
+        for r in self.lib.tracks():
+            m = YT_ID_RE.search(Path(r[0]).name)
+            if m:
+                by_id[m.group(1)] = r[0]
+            by_ta.setdefault(((r[1] or "").casefold(), (r[2] or "").casefold()), r[0])
+        return by_id, by_ta
+
+    @staticmethod
+    def sync_find(e, by_id, by_ta):
+        if len(e) > 2 and e[2] and e[2] in by_id:
+            return by_id[e[2]]
+        return by_ta.get((e[0].casefold(), e[1].casefold()))
+
+    def sync_resolve_pending(self):
+        """Utwory, które właśnie się pobrały, trafiają do swoich playlist i ulubionych."""
+        pend = self.sync_pending()
+        if not pend["pl"] and not pend["fav"]:
+            return
+        by_id, by_ta = self.sync_index()
+        names = {n for _i, n in self.lib.playlists()}
+        changed = False
+        for name in list(pend["pl"]):
+            if name not in names:               # playlistę usunięto na tym urządzeniu
+                del pend["pl"][name]
+                changed = True
+                continue
+            left = []
+            for e in pend["pl"][name]:
+                p = self.sync_find(e, by_id, by_ta)
+                if p:
+                    self.lib.add_to_playlist(name, p)
+                    changed = True
+                else:
+                    left.append(e)
+            pend["pl"][name] = left
+            if not left:
+                del pend["pl"][name]
+        left = []
+        for e in pend["fav"]:
+            p = self.sync_find(e, by_id, by_ta)
+            if p:
+                self.lib.set_fav(p, True)
+                changed = True
+            else:
+                left.append(e)
+        pend["fav"] = left
+        if changed:
+            self.lib.set_setting("sync_pending", json.dumps(pend, ensure_ascii=False))
+            self.refresh()
+
+    def sync_state(self):
+        """Stan tego urządzenia (razem z utworami, które jeszcze się nie pobrały)."""
+        pend = self.sync_pending()
+
+        def merged(rows, extra):
+            out, seen = [], set()
+            for e in [self.sync_entry(r) for r in rows] + list(extra):
+                k = self.sync_key(e)
+                if k not in seen:
+                    seen.add(k)
+                    out.append(list(e))
+            return sorted(out, key=lambda e: (e[0].casefold(), e[1].casefold(), e[2]))
+        pls = {n: merged(self.lib.playlist_tracks(pid), pend["pl"].get(n, []))
+               for pid, n in self.lib.playlists()}
+        yt = {}
+        for r in self.lib.tracks():
+            m = YT_ID_RE.search(Path(r[0]).name)
+            if m:
+                yt[m.group(1)] = r[1] or ""
+        return {"v": 1, "playlists": pls,
+                "favorites": merged(self.lib.favorites(), pend["fav"]),
+                "channels": sorted([list(c) for c in self.lib.channels()], key=lambda c: str(c[0])),
+                "stations": sorted([list(c) for c in self.lib.stations()], key=lambda c: str(c[0])),
+                "podcasts": sorted([list(c) for c in self.lib.podcasts()], key=lambda c: str(c[0])),
+                "yt": sorted([i, t] for i, t in yt.items())}
+
+    @staticmethod
+    def sync_hash(st):
+        """Skrót stanu niezależny od tytułów (ten sam utwór może się różnie nazywać)."""
+        def keys(items):
+            return sorted(str(SyncPlus.sync_key(e)) for e in items)
+        d = {"playlists": {n: keys(v) for n, v in (st.get("playlists") or {}).items()},
+             "favorites": keys(st.get("favorites") or [])}
+        for k in ("channels", "stations", "podcasts"):
+            d[k] = sorted(str(c[0]) for c in st.get(k) or [])
+        return hashlib.sha1(json.dumps(d, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    def sync_apply(self, remote, replace):
+        """Wczytuje stan z serwera. replace=True: dokładnie taki sam (także usunięcia),
+        False: tylko dopisuje (pierwsza synchronizacja albo zmiany na obu urządzeniach)."""
+        by_id, by_ta = self.sync_index()
+        pend = self.sync_pending()
+        local = {n: pid for pid, n in self.lib.playlists()}
+        rpl = remote.get("playlists") or {}
+        for name, items in rpl.items():
+            if name not in local:
+                with self.lib.lock:
+                    self.lib.db.execute("INSERT OR IGNORE INTO playlists(name) VALUES(?)", (name,))
+                    self.lib.db.commit()
+                local = {n: pid for pid, n in self.lib.playlists()}
+            pid = local[name]
+            have = {r[0] for r in self.lib.playlist_tracks(pid)}
+            want, wait = set(), []
+            for e in items:
+                p = self.sync_find(e, by_id, by_ta)
+                if p:
+                    want.add(p)
+                    if p not in have:
+                        self.lib.add_to_playlist(name, p)
+                else:
+                    wait.append(list(e))
+            if replace:
+                for p in have - want:
+                    self.lib.remove_from_playlist(pid, p)
+                pend["pl"][name] = wait
+            else:
+                keys = {self.sync_key(e) for e in pend["pl"].get(name, [])}
+                pend["pl"][name] = pend["pl"].get(name, []) + [e for e in wait
+                                                               if self.sync_key(e) not in keys]
+            if not pend["pl"][name]:
+                del pend["pl"][name]
+        if replace:
+            for name, pid in local.items():
+                if name not in rpl:
+                    with self.lib.lock:
+                        self.lib.db.execute("DELETE FROM playlist_tracks WHERE playlist_id=?", (pid,))
+                        self.lib.db.execute("DELETE FROM playlists WHERE id=?", (pid,))
+                        self.lib.db.commit()
+                    pend["pl"].pop(name, None)
+        have = {r[0] for r in self.lib.favorites()}
+        want, wait = set(), []
+        for e in remote.get("favorites") or []:
+            p = self.sync_find(e, by_id, by_ta)
+            if p:
+                want.add(p)
+                if p not in have:
+                    self.lib.set_fav(p, True)
+            else:
+                wait.append(list(e))
+        if replace:
+            for p in have - want:
+                self.lib.set_fav(p, False)
+            pend["fav"] = wait
+        else:
+            keys = {self.sync_key(e) for e in pend["fav"]}
+            pend["fav"] += [e for e in wait if self.sync_key(e) not in keys]
+        for c in remote.get("channels") or []:
+            self.lib.save_channel(*c[:2])
+        for c in remote.get("stations") or []:
+            self.lib.save_station(*c[:3])
+        for c in remote.get("podcasts") or []:
+            self.lib.save_podcast(*c[:3])
+        self.lib.set_setting("sync_pending", json.dumps(pend, ensure_ascii=False))
+        # brakujące utwory z YouTube: do kolejki pobierania
+        gone = set(filter(None, self.lib.get_setting("sync_usuniete", "").split(",")))
+        need = {}
+        for e in [x for it in pend["pl"].values() for x in it] + pend["fav"]:
+            if len(e) > 2 and e[2]:
+                need[e[2]] = e[0]
+        for i, t in remote.get("yt") or []:
+            need.setdefault(i, t)
+        queued = self.__dict__.setdefault("sync_queued", set())
+        todo = [(i, t) for i, t in need.items()
+                if i not in by_id and i not in gone and i not in queued]
+        for i, t in todo[:self.SYNC_MAX_DL]:
+            queued.add(i)
+            self.download(f"https://www.youtube.com/watch?v={i}", quiet=True, title=t or i,
+                          on_done=lambda ok: Clock.schedule_once(
+                              lambda dt: self.sync_resolve_pending(), 1))
+        self.sync_left = max(0, len(todo) - self.SYNC_MAX_DL)
+        self.refresh()
+        return min(len(todo), self.SYNC_MAX_DL)
+
+    def sync_note_deleted(self):
+        """Utwór z YouTube usunięty na tym urządzeniu nie pobiera się tu ponownie."""
+        now = set(self.sync_index()[0])
+        if not now:
+            return                              # pusta biblioteka (np. brak dostępu do plików)
+        try:
+            before = set(json.loads(self.lib.get_setting("sync_mialem", "") or "[]"))
+        except ValueError:
+            before = set()
+        gone = set(filter(None, self.lib.get_setting("sync_usuniete", "").split(",")))
+        new_gone = (gone | (before - now)) - now
+        if new_gone != gone:
+            self.lib.set_setting("sync_usuniete", ",".join(sorted(new_gone)))
+        if now != before:
+            self.lib.set_setting("sync_mialem", json.dumps(sorted(now)))
+
+    def sync_tick(self, *_, manual=False):
+        if not self.sync_on():
+            if manual:
+                self.set_status("Synchronizacja działa tylko na koncie admina")
+            return
+        if getattr(self, "sync_busy", False):
+            return
+        if not self.lib.tracks() and not manual:
+            return                              # biblioteka jeszcze się nie wczytała
+        self.sync_busy = True
+        self.sync_note_deleted()
+        self.sync_resolve_pending()
+        supa = self.supa
+
+        def done(res):
+            self.sync_busy = False
+            if isinstance(res, Exception):
+                if manual:
+                    self.set_status(f"Synchronizacja: {pl_error(res)}")
+                return
+            row = res[0] if res else None
+            local = self.sync_state()
+            lh = self.sync_hash(local)
+            last_h = self.lib.get_setting("sync_hash", "")
+            last_r = self.lib.get_setting("sync_serwer", "")
+            msg = "Synchronizacja: wszystko aktualne"
+            if row and row.get("updated_at") != last_r:
+                remote = row.get("data") or {}
+                replace = bool(last_h) and lh == last_h
+                n = self.sync_apply(remote, replace)
+                local = self.sync_state()
+                lh = self.sync_hash(local)
+                self.lib.set_setting("sync_serwer", row.get("updated_at") or "")
+                self.lib.set_setting("sync_hash", lh)
+                msg = f"Synchronizacja: wczytano zmiany z {row.get('device') or 'drugiego urządzenia'}" \
+                      + (f", pobieranie brakujących utworów: {n}" if n else "")
+                self.set_status(msg)
+                if lh != self.sync_hash(remote) or self.sync_yt_more(local, remote):
+                    self.sync_push(local, lh)
+            elif not row or lh != last_h or self.sync_yt_more(local, (row or {}).get("data") or {}):
+                self.sync_push(local, lh)
+                msg = "Synchronizacja: wysłano zmiany"
+            if manual:
+                self.set_status(msg)
+            self.lib.set_setting("sync_czas", str(int(time.time())))
+        self.run_bg(lambda: supa.select("admin_sync", "id=eq.main&select=data,device,updated_at"), done)
+
+    @staticmethod
+    def sync_yt_more(local, remote):
+        return bool({i for i, _t in local.get("yt") or []} - {i for i, _t in remote.get("yt") or []})
+
+    def sync_push(self, state, lh):
+        supa = self.supa
+        dev = "komputera" if IS_DESKTOP else "telefonu"
+
+        def work():
+            old = supa.select("admin_sync", "id=eq.main&select=data")
+            if old:                             # lista utworów z YouTube tylko rośnie
+                ids = dict((i, t) for i, t in (old[0].get("data") or {}).get("yt") or [])
+                ids.update(dict((i, t) for i, t in state["yt"]))
+                state["yt"] = sorted([i, t] for i, t in ids.items())
+            vals = {"data": state, "device": dev,
+                    "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+            if old:
+                return supa.update("admin_sync", "id=eq.main", vals)
+            return supa.insert("admin_sync", dict(vals, id="main"))
+
+        def done(res):
+            if isinstance(res, Exception) or not res:
+                return
+            self.lib.set_setting("sync_serwer", res[0].get("updated_at") or "")
+            self.lib.set_setting("sync_hash", lh)
+        self.run_bg(work, done)
+
+    def show_sync(self):
+        on = self.lib.get_setting("sync", "1") == "1"
+        try:
+            t = int(self.lib.get_setting("sync_czas", "0") or 0)
+        except ValueError:
+            t = 0
+        when = datetime.datetime.fromtimestamp(t).strftime("%d.%m %H:%M") if t else "jeszcze nie"
+        pend = self.sync_pending()
+        wait = sum(len(v) for v in pend["pl"].values()) + len(pend["fav"])
+
+        def toggle(b):
+            self.lib.set_setting("sync", "0" if on else "1")
+            self.set_status("Synchronizacja wyłączona" if on else "Synchronizacja włączona")
+            if not on:
+                self.sync_tick(manual=True)
+        self.list_popup("Synchronizacja telefon - komputer", [
+            {"text": f"[b]Synchronizuj teraz[/b]\nostatnio: {when}"
+                     + (f"\nczeka na pobranie: {wait}" if wait else ""), "markup": True, "h": 100,
+             "tap": lambda b: self.sync_tick(manual=True), "bg": list(ACCENT_DIM)},
+            {"text": f"Automatycznie co minutę: {'wł.' if on else 'wył.'}", "tap": toggle},
+            {"text": "Synchronizuje: playlisty, ulubione, kanały, stacje,\npodcasty i utwory pobrane z YouTube",
+             "tap": lambda b: None, "keep": True, "h": 80, "bg": [0, 0, 0, 0]}])
+
+
+for _name, _fn in list(vars(SyncPlus).items()):
+    if not _name.startswith("__"):
+        setattr(MuzykaApp, _name, _fn)
 
 
 # =====================================================================
