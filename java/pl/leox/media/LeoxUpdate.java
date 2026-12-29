@@ -52,6 +52,63 @@ public class LeoxUpdate {
         ctx.startActivity(i);
     }
 
+    /** Kopiuje pobrany plik APK do folderu Pobrane. Zwraca adres pliku (content:// albo sciezke) lub "blad: ...". */
+    public static String saveToDownloads(Context ctx, String apkPath, String name) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+                v.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive");
+                v.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS);
+                Uri uri = ctx.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) return "blad: brak dostepu do folderu Pobrane";
+                InputStream in = new FileInputStream(apkPath);
+                OutputStream out = ctx.getContentResolver().openOutputStream(uri);
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                out.close();
+                in.close();
+                return uri.toString();
+            }
+            java.io.File dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+            dir.mkdirs();
+            java.io.File dst = new java.io.File(dir, name);
+            InputStream in = new FileInputStream(apkPath);
+            OutputStream out = new java.io.FileOutputStream(dst);
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.close();
+            in.close();
+            return dst.getAbsolutePath();
+        } catch (Throwable t) {
+            return "blad: " + t;
+        }
+    }
+
+    /** Otwiera zapisany plik APK w systemowym instalatorze. Zwraca "" albo blad. */
+    public static String openApk(Context ctx, String uri) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(Uri.parse(uri), "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            ctx.startActivity(i);
+            return "";
+        } catch (Throwable t) {
+            return "blad: " + t;
+        }
+    }
+
+    /** Otwiera systemowa liste pobranych plikow. */
+    public static void openDownloads(Context ctx) {
+        try {
+            Intent i = new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+        } catch (Throwable t) { }
+    }
+
     /** Wysyla plik APK do instalatora; Android pokaze okno potwierdzenia. Zwraca "" albo blad. */
     public static String install(final Context ctx, String apkPath) {
         return install(ctx, apkPath, true);

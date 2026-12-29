@@ -11128,6 +11128,11 @@ class UpdatePlus:
                              font_size=sp(16))
         self.fu_btn.bind(on_release=lambda b: self.fu_action())
         box.add_widget(self.fu_btn)
+        self.fu_btn2 = Button(text="Zapisz plik APK w Pobranych", size_hint=(1, None), height=dp(50),
+                              opacity=0, disabled=True, background_normal="",
+                              background_color=(0.16, 0.16, 0.22, 1), font_size=sp(14))
+        self.fu_btn2.bind(on_release=lambda b: self.fu_save_apk())
+        box.add_widget(self.fu_btn2)
         box.add_widget(Widget())
         v.add_widget(box)
         self.fu_view = v
@@ -11148,6 +11153,31 @@ class UpdatePlus:
         self.fu_btn.text = button
         self.fu_btn.opacity = 1 if button else 0
         self.fu_btn.disabled = not button
+        b2 = getattr(self, "fu_state", "") in ("potwierdz", "blad") and bool(getattr(self, "update_ready", None))
+        self.fu_btn2.opacity = 1 if b2 else 0
+        self.fu_btn2.disabled = not b2
+
+    def fu_save_apk(self, auto=False):
+        """Instalacja się nie udała: nowy plik APK trafia do Pobranych, żeby dało się go zainstalować ręcznie."""
+        ready = getattr(self, "update_ready", None)
+        if not ready or not Path(ready[1]).exists():
+            self.fu_start()
+            return
+        name = f"LightingStar-1.{ready[0]}.apk"
+        try:
+            Upd, act = self.updater()
+            res = str(Upd.saveToDownloads(act, str(ready[1]), name) or "")
+        except Exception as e:
+            res = f"blad: {e}"
+        if res.startswith("blad"):
+            self.fu_state = "blad"
+            self.fu_set(f"Nie udało się zapisać pliku ({res[:120]}).", 0, "Spróbuj ponownie")
+            return
+        self.fu_file = res
+        self.fu_state = "plik"
+        self.fu_set(("Instalacja się nie udała. " if auto else "")
+                    + f"Nowa wersja jest zapisana w Pobranych jako:\n{name}\n"
+                    "Otwórz ten plik i wybierz \"Zainstaluj\".", 100, "Otwórz plik APK")
 
     def fu_start(self):
         self.fu_state = "pobieranie"
@@ -11164,6 +11194,14 @@ class UpdatePlus:
                 pass
         elif st == "potwierdz":
             self.install_update()
+        elif st == "plik":
+            try:
+                Upd, act = self.updater()
+                f = getattr(self, "fu_file", "")
+                if not f.startswith("content:") or str(Upd.openApk(act, f) or ""):
+                    Upd.openDownloads(act)
+            except Exception:
+                pass
         else:
             self.fu_start()
 
@@ -11189,6 +11227,8 @@ class UpdatePlus:
         elif st.startswith("blad"):
             self.fu_state = "blad"
             self.fu_set(f"Instalacja się nie udała ({st}).", 0, "Spróbuj ponownie")
+            self.fu_fails = getattr(self, "fu_fails", 0) + 1
+            self.fu_save_apk(auto=True)
         elif st == "ok":
             self.fu_state = "koniec"
             self.fu_set("Zainstalowano - uruchom aplikację ponownie.", 100)
